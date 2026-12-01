@@ -1,0 +1,26 @@
+{
+  "$schema": "../node_modules/wrangler/config-schema.json",
+  "name": "anathel-design-api",
+  "main": "worker.mjs",
+  "compatibility_date": "2026-11-27",
+  "workers_dev": false,
+  "observability": { "enabled": false },
+  "vars": {
+    "FRONTEND_ORIGINS": "http://localhost:5173,http://127.0.0.1:5173"
+  },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "anathel-design-db",
+      // Local-only placeholder, not a remote D1 identifier. Replace after explicitly creating D1.
+      "database_id": "00000000-0000-4000-8000-00000000ad35",
+      "migrations_dir": "migrations"
+    }
+  ],
+  "r2_buckets": [
+    {
+      "binding": "PRIVATE_ASSETS",
+      "bucket_name": "anathel-design-assets"
+    }
+  ]
+}
