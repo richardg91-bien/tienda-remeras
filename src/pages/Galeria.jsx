@@ -2,8 +2,7 @@ import { useState, useEffect, useCallback } from "react";
 import { motion, AnimatePresence } from "framer-motion";
 import { Link } from "react-router-dom";
 import { prefetchStudio } from "../lib/prefetchStudio";
-
-const API = import.meta.env.VITE_BACKEND_URL || "http://localhost:3000";
+import { apiUrl } from "../lib/apiBase.js";
 
 const CATEGORIES = [
   { value: "",            label: "Todos",      icon: "grid_view",      color: "#7866c2",  desc: "Toda la colección" },
@@ -35,7 +34,7 @@ export default function Galeria() {
 
   // Carga contadores por categoría
   useEffect(() => {
-    fetch(`${API}/api/assets/categories`)
+    fetch(apiUrl("/api/assets/categories"))
       .then(r => r.json())
       .then(d => {
         const map = {};
@@ -53,7 +52,7 @@ export default function Galeria() {
       if (category) params.set("category", category);
       if (search.trim()) params.set("search", search.trim());
 
-      const res  = await fetch(`${API}/api/assets?${params}`);
+      const res  = await fetch(apiUrl(`/api/assets?${params}`));
       const data = await res.json();
       setAssets(data.assets || []);
       setTotalPages(data.pagination?.pages || 1);

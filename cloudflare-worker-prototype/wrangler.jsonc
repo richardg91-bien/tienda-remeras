@@ -6,7 +6,8 @@
   "workers_dev": false,
   "observability": { "enabled": false },
   "vars": {
-    "FRONTEND_ORIGINS": "http://localhost:5173,http://127.0.0.1:5173"
+    "FRONTEND_ORIGINS": "http://localhost:5173,http://127.0.0.1:5173",
+    "PAYMENT_SIMULATION": "true"
   },
   "d1_databases": [
     {

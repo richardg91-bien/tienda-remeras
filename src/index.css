@@ -3,10 +3,10 @@
 @tailwind utilities;
 
 :root {
-  --anathel-graphite: #252633;
-  --anathel-cyan: #3aaec2;
-  --anathel-violet: #7866c2;
-  --anathel-rose: #bd779d;
+  --anathel-graphite: #20231b;
+  --anathel-cyan: #64851c;
+  --anathel-violet: #64851c;
+  --anathel-rose: #64851c;
   --anathel-border: #e4e6ee;
 }
 
@@ -35,7 +35,7 @@
   ::-webkit-scrollbar { width: 5px; }
   ::-webkit-scrollbar-track { background: #f6f7fb; }
   ::-webkit-scrollbar-thumb { background: #c6cbd6; border-radius: 3px; }
-  ::-webkit-scrollbar-thumb:hover { background: #9281d9; }
+  ::-webkit-scrollbar-thumb:hover { background: #a3d635; }
 }
 
 /* ── Componentes ────────────────────────────────────── */
@@ -50,13 +50,13 @@
 
   /* Superficie destacada con brillo holográfico sutil */
   .glass-panel-accent {
-    background: linear-gradient(135deg, #fff 64%, rgba(117, 212, 225, 0.09), rgba(146, 129, 217, 0.08));
-    border: 1px solid rgba(146, 129, 217, 0.32);
+    background: linear-gradient(135deg, #fff 64%, rgba(163, 214, 53, 0.1));
+    border: 1px solid rgba(100, 133, 28, 0.28);
     box-shadow: 0 8px 26px rgba(76, 80, 112, 0.08);
   }
 
-  .neon-glow { box-shadow: 0 4px 16px rgba(66, 170, 191, 0.14); }
-  .neon-glow-sm { box-shadow: 0 2px 8px rgba(125, 103, 198, 0.12); }
+  .neon-glow { box-shadow: 0 4px 16px rgba(100, 133, 28, 0.14); }
+  .neon-glow-sm { box-shadow: 0 2px 8px rgba(100, 133, 28, 0.12); }
 
   /* Botón primario */
   .btn-primary {
@@ -67,7 +67,7 @@
            hover:scale-105 active:scale-95 neon-glow;
     font-size: 0.8rem;
     letter-spacing: 0.12em;
-    background-image: linear-gradient(105deg, #d9f2f5, #e5e0f7 58%, #f6e5ef);
+    background-image: linear-gradient(105deg, #c8e98c, #a3d635 58%, #e8f4d0);
   }
 
   /* Botón outline */
@@ -90,7 +90,7 @@
            hover:scale-[1.02] active:scale-95;
     font-size: 0.8rem;
     letter-spacing: 0.1em;
-    box-shadow: 0 3px 12px rgba(125, 103, 198, 0.12);
+    box-shadow: 0 3px 12px rgba(100, 133, 28, 0.12);
   }
 
   /* Badge/etiqueta */
@@ -147,14 +147,14 @@
   .text-gradient-neon,
   .text-gradient-lime,
   .text-gradient-holo {
-    background: linear-gradient(105deg, #269eb5 0%, #7060bf 52%, #bd779d 100%);
+    background: linear-gradient(105deg, #64851c 0%, #20231b 100%);
     background-clip: text;
     -webkit-background-clip: text;
     color: transparent;
   }
 
   .anathel-wordmark {
-    background: linear-gradient(105deg, #53616f 0%, #279bb0 36%, #7561c4 68%, #b97098 100%);
+    background: linear-gradient(105deg, #20231b 0%, #64851c 68%, #a3d635 100%);
     background-clip: text;
     -webkit-background-clip: text;
     color: transparent;
@@ -163,7 +163,7 @@
   }
 
   .creator-signature {
-    background: linear-gradient(100deg, #59636f 0%, #329bad 44%, #7b68c7 76%, #a9658c 100%);
+    background: linear-gradient(100deg, #20231b 0%, #64851c 76%, #a3d635 100%);
     background-clip: text;
     -webkit-background-clip: text;
     color: transparent;
@@ -171,15 +171,15 @@
 
   /* Fondo con grid de puntos sutil */
   .bg-dots {
-    background-image: radial-gradient(rgba(120,102,194,0.08) 1px, transparent 1px);
+    background-image: radial-gradient(rgba(100,133,28,0.08) 1px, transparent 1px);
     background-size: 32px 32px;
   }
 
   /* Fondo con grid de líneas sutil */
   .bg-grid {
     background-image:
-      linear-gradient(rgba(58,174,194,0.055) 1px, transparent 1px),
-      linear-gradient(90deg, rgba(120,102,194,0.045) 1px, transparent 1px);
+      linear-gradient(rgba(100,133,28,0.055) 1px, transparent 1px),
+      linear-gradient(90deg, rgba(100,133,28,0.045) 1px, transparent 1px);
     background-size: 56px 56px;
   }
 
@@ -201,7 +201,7 @@
     position: absolute;
     inset-inline: 0;
     height: 2px;
-    background: linear-gradient(90deg, transparent, rgba(58,174,194,0.35), rgba(120,102,194,0.35), transparent);
+    background: linear-gradient(90deg, transparent, rgba(100,133,28,0.35), rgba(163,214,53,0.45), transparent);
     animation: scanLine 4s linear infinite;
     pointer-events: none;
   }

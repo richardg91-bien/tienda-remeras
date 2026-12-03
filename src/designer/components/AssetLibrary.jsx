@@ -4,8 +4,18 @@ import * as fabric from "fabric";
 import { useCanvas } from "../hooks/useCanvas.jsx";
 import { CANVAS_CONFIG } from "../constants/designConstants.js";
 import { getPrivateDesignAssetUrl, listPrivateDesignAssets } from "../utils/designerApi.js";
+import { apiUrl } from "../../lib/apiBase.js";
 
-const API = import.meta.env.VITE_BACKEND_URL || "http://localhost:3000";
+const VINTAGE_COMIC_ASSETS = Array.from({ length: 59 }, (_, index) => {
+  const fileNumber = String(index + 1).padStart(3, "0");
+  const fileName = `diseno-${fileNumber}.${fileNumber === "045" ? "gif" : "jpg"}`;
+  const path = `vintage comic/${fileName}`;
+  return {
+    path,
+    name: fileName,
+    url: `/${path.split("/").map(encodeURIComponent).join("/")}`,
+  };
+});
 
 const CATEGORIES = [
   { value: "",            label: "Todos",       icon: "grid_view",      color: "text-white",     desc: "Todo el banco" },
@@ -17,16 +27,20 @@ const CATEGORIES = [
   { value: "texturas",    label: "Texturas",    icon: "texture",        color: "text-orange-400",desc: "Fondos y tramas" },
   { value: "iconos",      label: "Íconos",      icon: "emoji_symbols",  color: "text-pink-400",  desc: "Símbolos" },
   { value: "general",     label: "General",     icon: "category",       color: "text-gray-400",  desc: "Varios" },
+  { value: "vintage-comic", label: "Vintage Comic", icon: "auto_awesome", color: "text-red-400", desc: "Ilustraciones retro" },
 ];
 
-export default function AssetLibrary({ manualSync }) {
+export default function AssetLibrary({ manualSync, activeCanvasOverride }) {
   // Lee directamente del contexto y del store — nunca stale
   const { frontCanvas, backCanvas } = useCanvas();
   const selectedView = useSelector(s => s.designer?.selectedView || "front");
-  const canvasToUse  = selectedView === "back" ? backCanvas : frontCanvas;
+  const canvasToUse  = activeCanvasOverride === undefined
+    ? selectedView === "back" ? backCanvas : frontCanvas
+    : activeCanvasOverride;
 
   const [assets, setAssets]         = useState([]);
   const [counts, setCounts]         = useState({});
+  const [vintageComicCount, setVintageComicCount] = useState(VINTAGE_COMIC_ASSETS.length);
   const [loading, setLoading]       = useState(true);
   const [error, setError]           = useState("");
   const [category, setCategory]     = useState("");
@@ -43,7 +57,7 @@ export default function AssetLibrary({ manualSync }) {
   // the shared catalog at /api/assets. Detect the configured API before loading either.
   useEffect(() => {
     let active = true;
-    fetch(`${API}/health`)
+    fetch(apiUrl("/health"))
       .then((response) => response.ok ? response.json() : null)
       .then((health) => {
         if (active) setApiMode(health?.persistence === "d1+r2" ? "cloudflare" : "shared");
@@ -54,7 +68,7 @@ export default function AssetLibrary({ manualSync }) {
 
   useEffect(() => {
     if (apiMode !== "shared") return;
-    fetch(`${API}/api/assets/categories`)
+    fetch(apiUrl("/api/assets/categories"))
       .then(r => r.json())
       .then(d => {
         const map = {};
@@ -73,7 +87,7 @@ export default function AssetLibrary({ manualSync }) {
       const params = new URLSearchParams({ limit: "18", page: String(page) });
       if (category) params.set("category", category);
       if (search.trim()) params.set("search", search.trim());
-      const res  = await fetch(`${API}/api/assets?${params}`);
+      const res  = await fetch(apiUrl(`/api/assets?${params}`));
       const data = await res.json();
       if (!res.ok) throw new Error(data.message || "Error cargando imágenes.");
       setAssets(data.assets || []);
@@ -104,15 +118,53 @@ export default function AssetLibrary({ manualSync }) {
     }
   }, []);
 
+  const fetchVintageComicAssets = useCallback(async () => {
+    setLoading(true);
+    setError("");
+    try {
+      if (apiMode === "cloudflare") {
+        const params = new URLSearchParams({ category: "vintage-comic", limit: "100", page: "1" });
+        if (search.trim()) params.set("search", search.trim());
+        const response = await fetch(apiUrl(`/api/assets?${params}`));
+        const data = await response.json();
+        if (!response.ok) throw new Error(data.message || "Error cargando Vintage Comic desde R2.");
+        const r2Assets = data.assets || [];
+        const r2Count = data.pagination?.total || r2Assets.length;
+        if (r2Assets.length) {
+          setAssets(r2Assets);
+          setVintageComicCount(r2Count);
+          setTotalPages(1);
+          setTotalItems(r2Count);
+          return;
+        }
+      }
+
+      const query = search.trim().toLowerCase();
+      const localAssets = query
+        ? VINTAGE_COMIC_ASSETS.filter((asset) => asset.name.toLowerCase().includes(query))
+        : VINTAGE_COMIC_ASSETS;
+      setAssets(localAssets);
+      setVintageComicCount(VINTAGE_COMIC_ASSETS.length);
+      setTotalPages(1);
+      setTotalItems(localAssets.length);
+    } catch (err) {
+      setError(err.message || "Error cargando Vintage Comic.");
+    } finally {
+      setLoading(false);
+    }
+  }, [apiMode, search]);
+
   const cloudflareR2 = apiMode === "cloudflare";
-  const loadAssets = cloudflareR2 || scope === "private" ? fetchPrivateAssets : fetchAssets;
+  const loadAssets = scope === "vintage"
+    ? fetchVintageComicAssets
+    : cloudflareR2 || scope === "private" ? fetchPrivateAssets : fetchAssets;
   useEffect(() => {
     if (apiMode !== "checking") loadAssets();
   }, [apiMode, loadAssets]);
   useEffect(() => { setPage(1); }, [category, search]); // eslint-disable-line react-hooks/set-state-in-effect
 
   const selectCategory = (cat) => {
-    setScope("shared");
+    setScope(cat === "vintage-comic" ? "vintage" : "shared");
     setCategory(cat);
     setView("grid");
   };
@@ -129,10 +181,11 @@ export default function AssetLibrary({ manualSync }) {
   const addToCanvas = async (asset) => {
     const target = canvasToUse; // captura el valor actual en este render
     const assetKey = asset.path || asset.id;
+    const isPrivateAsset = scope === "private";
     if (!target || adding) return;
     setAdding(assetKey);
     try {
-      const source = asset.path ? await getPrivateDesignAssetUrl(asset.path) : asset.url;
+      const source = isPrivateAsset ? await getPrivateDesignAssetUrl(asset.path) : asset.url;
       const img   = await fabric.Image.fromURL(source, { crossOrigin: "anonymous" });
       const maxW  = CANVAS_CONFIG.width  * 0.4;
       const maxH  = CANVAS_CONFIG.height * 0.4;
@@ -141,8 +194,11 @@ export default function AssetLibrary({ manualSync }) {
       img.set({
         left: (target.width  - img.getScaledWidth())  / 2,
         top:  (target.height - img.getScaledHeight()) / 2,
+        originalScaleX: scale,
+        originalScaleY: scale,
+        lockScalingFlip: true,
         ...(!asset.path && asset.id ? { assetId: asset.id } : {}),
-        ...(asset.path ? { privateAssetPath: asset.path } : {}),
+        ...(isPrivateAsset ? { privateAssetPath: asset.path } : {}),
       });
       target.add(img);
       target.setActiveObject(img);
@@ -168,7 +224,7 @@ export default function AssetLibrary({ manualSync }) {
           <p className="text-[10px] font-black uppercase tracking-[0.25em] text-primary mb-1">
             Elegí una categoría
           </p>
-          {apiMode !== "cloudflare" && CATEGORIES.map((cat) => (
+          {CATEGORIES.filter((cat) => apiMode !== "cloudflare" || cat.value === "vintage-comic").map((cat) => (
             <button key={cat.value} onClick={() => selectCategory(cat.value)}
               className="flex items-center gap-3 p-3 rounded-2xl border border-white/8
                          hover:border-primary/40 hover:bg-white/5 transition-all duration-200
@@ -181,10 +237,10 @@ export default function AssetLibrary({ manualSync }) {
                 <p className="text-[10px] text-gray-600">{cat.desc}</p>
               </div>
               <div className="flex items-center gap-1.5 flex-shrink-0">
-                {counts[cat.value] > 0 && (
+                {(cat.value === "vintage-comic" ? vintageComicCount : counts[cat.value]) > 0 && (
                   <span className="text-[10px] font-black text-gray-600 bg-white/5
                                    px-2 py-0.5 rounded-full border border-white/8">
-                    {counts[cat.value] || 0}
+                    {cat.value === "vintage-comic" ? vintageComicCount : counts[cat.value]}
                   </span>
                 )}
                 <span className="material-symbols-outlined text-gray-700 text-[16px]
@@ -236,7 +292,7 @@ export default function AssetLibrary({ manualSync }) {
           </div>
 
           {/* Buscador */}
-          {!cloudflareR2 && scope === "shared" && <div className="relative flex-shrink-0">
+          {(!cloudflareR2 && scope === "shared") || scope === "vintage" ? <div className="relative flex-shrink-0">
             <span className="material-symbols-outlined absolute left-2.5 top-1/2 -translate-y-1/2
                              text-gray-600 text-[15px] pointer-events-none">search</span>
             <input type="text" value={search} onChange={(e) => setSearch(e.target.value)}
@@ -250,7 +306,7 @@ export default function AssetLibrary({ manualSync }) {
                 <span className="material-symbols-outlined text-[14px]">close</span>
               </button>
             )}
-          </div>}
+          </div> : null}
 
           {/* Grilla */}
           <div className="flex-1 overflow-y-auto">
@@ -279,7 +335,7 @@ export default function AssetLibrary({ manualSync }) {
                                transition-all duration-200 hover:scale-[1.04]
                                active:scale-95 disabled:opacity-50 disabled:cursor-wait bg-zinc-900">
                     <img src={asset.url} alt={asset.name} loading="lazy"
-                      className="w-full h-full object-cover" />
+                      className={`w-full h-full ${scope === "vintage" ? "object-contain" : "object-cover"}`} />
                     <div className="absolute inset-0 bg-black/60 opacity-0 group-hover:opacity-100
                                     transition-opacity duration-200 flex items-center justify-center">
                       {adding === assetKey ? (

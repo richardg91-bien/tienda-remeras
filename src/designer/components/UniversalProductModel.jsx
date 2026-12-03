@@ -11,8 +11,9 @@ export default function UniversalProductModel({ model }) {
       >
         <strong className="block">Vista previa no disponible</strong>
         <span>
-          Falta un modelo 3D propio y validar la plantilla real de estampado para {productName}.
-          Este diseño todavía no está preparado para producción.
+          Falta un modelo 3D propio y un mapeo de textura verificado para {productName}.
+          La edición 2D utiliza únicamente las superficies informadas por el catálogo; esta vista no valida fabricación.
+          El diseño todavía no está preparado para producción.
         </span>
       </div>
     </Html>

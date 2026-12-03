@@ -1,6 +1,5 @@
 import { createContext, useContext, useState, useEffect, useCallback } from "react";
-
-const API = import.meta.env.VITE_BACKEND_URL || "http://localhost:3000";
+import { apiUrl } from "../lib/apiBase.js";
 
 const AuthContext = createContext(null);
 
@@ -22,7 +21,7 @@ export function AuthProvider({ children }) {
   // ── Refresh access token silencioso ───────────────────
   const refreshAccessToken = useCallback(async () => {
     try {
-      const res = await fetch(`${API}/api/auth/refresh`, {
+      const res = await fetch(apiUrl("/api/auth/refresh"), {
         method:      "POST",
         credentials: "include", // envía la cookie refreshToken
       });
@@ -42,7 +41,7 @@ export function AuthProvider({ children }) {
       if (!token) { setLoading(false); return; }
 
       try {
-        const res = await fetch(`${API}/api/auth/me`, {
+        const res = await fetch(apiUrl("/api/auth/me"), {
           headers: authHeaders(),
         });
 
@@ -53,7 +52,7 @@ export function AuthProvider({ children }) {
           // Token expirado — intenta refrescar
           const refreshed = await refreshAccessToken();
           if (refreshed) {
-            const res2 = await fetch(`${API}/api/auth/me`, { headers: authHeaders() });
+            const res2 = await fetch(apiUrl("/api/auth/me"), { headers: authHeaders() });
             if (res2.ok) {
               const { user } = await res2.json();
               setUser(user);
@@ -78,7 +77,7 @@ export function AuthProvider({ children }) {
 
   // ── Register ──────────────────────────────────────────
   const register = async ({ firstName, lastName, email, password, phone }) => {
-    const res = await fetch(`${API}/api/auth/register`, {
+    const res = await fetch(apiUrl("/api/auth/register"), {
       method:      "POST",
       credentials: "include",
       headers:     { "Content-Type": "application/json" },
@@ -93,7 +92,7 @@ export function AuthProvider({ children }) {
 
   // ── Login ─────────────────────────────────────────────
   const login = async ({ email, password }) => {
-    const res = await fetch(`${API}/api/auth/login`, {
+    const res = await fetch(apiUrl("/api/auth/login"), {
       method:      "POST",
       credentials: "include",
       headers:     { "Content-Type": "application/json" },
@@ -109,7 +108,7 @@ export function AuthProvider({ children }) {
   // ── Logout ────────────────────────────────────────────
   const logout = async () => {
     try {
-      await fetch(`${API}/api/auth/logout`, {
+      await fetch(apiUrl("/api/auth/logout"), {
         method:      "POST",
         credentials: "include",
         headers:     authHeaders(),
@@ -124,7 +123,7 @@ export function AuthProvider({ children }) {
 
   // ── Fetch autenticado (wrapper) ───────────────────────
   const authFetch = useCallback(async (url, options = {}) => {
-    const res = await fetch(`${API}${url}`, {
+    const res = await fetch(apiUrl(url), {
       ...options,
       credentials: "include",
       headers: { ...authHeaders(), ...(options.headers ?? {}) },
@@ -134,7 +133,7 @@ export function AuthProvider({ children }) {
     if (res.status === 401) {
       const refreshed = await refreshAccessToken();
       if (refreshed) {
-        return fetch(`${API}${url}`, {
+        return fetch(apiUrl(url), {
           ...options,
           credentials: "include",
           headers: { ...authHeaders(), ...(options.headers ?? {}) },

@@ -9,24 +9,24 @@ export default {
         display: ["Inter", "sans-serif"],
       },
       colors: {
-        primary:    "#75D4E1",
-        secondary:  "#9281D9",
-        tertiary:   "#D9A2C0",
+        primary:    "#A3D635",
+        secondary:  "#20231B",
+        tertiary:   "#64851C",
         background: "#FFFFFF",
         surface:    "#FFFFFF",
         surfaceHigh: "#F6F7FB",
       },
       backgroundImage: {
         "hero-glow":
-          "radial-gradient(ellipse 70% 45% at 50% -10%, rgba(117,212,225,0.18), transparent), radial-gradient(ellipse 40% 30% at 80% 30%, rgba(146,129,217,0.12), transparent)",
+          "radial-gradient(ellipse 70% 45% at 50% -10%, rgba(163,214,53,0.15), transparent)",
         "card-gradient":
           "linear-gradient(145deg, #FFFFFF 0%, #F6F7FB 100%)",
       },
       boxShadow: {
-        "neon-cyan":    "0 4px 16px rgba(66,170,191,0.12)",
-        "neon-cyan-sm": "0 2px 8px rgba(66,170,191,0.12)",
-        "neon-purple":  "0 4px 16px rgba(125,103,198,0.10)",
-        "neon-lime":    "0 4px 16px rgba(66,170,191,0.12)",
+        "neon-cyan":    "0 4px 16px rgba(100,133,28,0.12)",
+        "neon-cyan-sm": "0 2px 8px rgba(100,133,28,0.12)",
+        "neon-purple":  "0 4px 16px rgba(100,133,28,0.10)",
+        "neon-lime":    "0 4px 16px rgba(100,133,28,0.12)",
         "glass":        "0 4px 16px rgba(31,41,55,0.06)",
         "card-hover":   "0 8px 24px rgba(31,41,55,0.10)",
       },
@@ -49,8 +49,8 @@ export default {
           to:   { opacity: "1" },
         },
         glowPulseCyan: {
-          "0%, 100%": { boxShadow: "0 4px 14px rgba(66,170,191,0.10)" },
-          "50%":       { boxShadow: "0 6px 20px rgba(125,103,198,0.16)" },
+          "0%, 100%": { boxShadow: "0 4px 14px rgba(100,133,28,0.10)" },
+          "50%":       { boxShadow: "0 6px 20px rgba(100,133,28,0.16)" },
         },
         float: {
           "0%, 100%": { transform: "translateY(0px)" },

@@ -1,18 +1,49 @@
 import { useEffect, useRef, useState } from "react";
+import { Point } from "fabric";
 import {
+  formatLength,
   getSurfaceCanvasSize,
+  getSurfacePhysicalDimensions,
 } from "../utils/surfaceUtils.js";
 import {
   CHILD_BODY_SIZE_REFERENCES,
   CHILD_RECOMMENDED_PRINT_SIZES,
+  ADULT_SHIRT_SIZE_RECOMMENDATIONS,
+  INFANT_SHIRT_SIZE_RECOMMENDATIONS,
   clampPrintGuideDimension,
   getPrintGuideDimensionBounds,
   getInfantAgeOptions,
   getPrintGuideFamily,
+  getPrintGuideRecommendations,
   getPrintGuideRect,
   getPrintGuidesForSurface,
+  normalizePrintGuideSettingsToMillimeters,
 } from "../utils/printGuideUtils.js";
 import { useTshirtCanvas } from "../hooks/useTshirtCanvas.jsx";
+import { constrainImageToCanvas } from "../utils/imageTransformUtils.js";
+import { useCanvas } from "../hooks/useCanvas.jsx";
+
+function calculateSurfaceDisplayScale({
+  containerWidth,
+  containerHeight,
+  canvasWidth,
+  canvasHeight,
+  controlsHeight = 0,
+  headingHeight = 0,
+}) {
+  const availableWidth = Number(containerWidth) - 16;
+  const availableHeight = Number(containerHeight) - controlsHeight - headingHeight - 28;
+  if (
+    !Number.isFinite(availableWidth) ||
+    !Number.isFinite(availableHeight) ||
+    availableWidth <= 0 ||
+    availableHeight <= 0 ||
+    canvasWidth <= 0 ||
+    canvasHeight <= 0
+  ) return null;
+
+  return Math.min(1, availableWidth / canvasWidth, availableHeight / canvasHeight);
+}
 
 const TshirtCanvas = ({
   svgPath,
@@ -22,6 +53,8 @@ const TshirtCanvas = ({
   initialDesign,
   layoutMode = "combined",
   onLoadError,
+  guideSettings = {},
+  onGuideSettingsChange,
 }) => {
   const productRef = model?.id || "tee-classic";
   const surfaceId = surface?.id || view;
@@ -36,48 +69,97 @@ const TshirtCanvas = ({
     onLoadError,
   });
   const isTshirt = productRef === "tee-classic";
+  const isProvisionalAluminum = model?.id === "aluminum-rect-20x30-provisional";
+  const isProvisionalCatalogModel = Boolean(model?.provisional && !isProvisionalAluminum);
   const isCircular = Boolean(surface?.diameterMm);
+  const { frontCanvas, backCanvas } = useCanvas() || {};
+  const activeFabricCanvas = view === "back" ? backCanvas : frontCanvas;
+  const physicalDimensions = getSurfacePhysicalDimensions(surface);
+  const guideSurfaceVerified = surface?.physicalDimensionsVerified === true && Boolean(physicalDimensions);
   const frameRef = useRef(null);
   const guidePanelRef = useRef(null);
   const [displayScale, setDisplayScale] = useState(1);
-  const [guidesVisible, setGuidesVisible] = useState(true);
-  const [selectedGuideId, setSelectedGuideId] = useState("");
-  const [referenceSize, setReferenceSize] = useState("M");
-  const [childTable, setChildTable] = useState("age-dimensions");
-  const [childAgeId, setChildAgeId] = useState("newborn");
-  const [guideDimensions, setGuideDimensions] = useState({});
+  const settingsKey = `${productRef}:${surfaceId}`;
+  const normalizedGuideSettings = normalizePrintGuideSettingsToMillimeters(guideSettings);
+  const restoredGuideSettings = normalizedGuideSettings[settingsKey] || {};
+  const restoredGuideSettingsSignature = `${settingsKey}:${JSON.stringify(restoredGuideSettings)}`;
+  const [guidesVisible, setGuidesVisible] = useState(restoredGuideSettings.guidesVisible ?? true);
+  const [selectedGuideId, setSelectedGuideId] = useState(restoredGuideSettings.selectedGuideId || "");
+  const [referenceSize, setReferenceSize] = useState(restoredGuideSettings.referenceSize || "M");
+  const [capStyle, setCapStyle] = useState(restoredGuideSettings.capStyle || "baseball");
+  const [measurementUnit, setMeasurementUnit] = useState(["cm", "mm"].includes(restoredGuideSettings.measurementUnit)
+    ? restoredGuideSettings.measurementUnit
+    : "cm");
+  const [childTable, setChildTable] = useState(restoredGuideSettings.childTable || "age-dimensions");
+  const [childAgeId, setChildAgeId] = useState(restoredGuideSettings.childAgeId || "newborn");
+  const [guideDimensions, setGuideDimensions] = useState(restoredGuideSettings.guideDimensions || {});
+  const [surfaceMeasurements, setSurfaceMeasurements] = useState(restoredGuideSettings.surfaceMeasurements || {});
+  const [appliedSettingsSignature, setAppliedSettingsSignature] = useState(restoredGuideSettingsSignature);
+  if (restoredGuideSettingsSignature !== appliedSettingsSignature) {
+    setAppliedSettingsSignature(restoredGuideSettingsSignature);
+    setGuidesVisible(restoredGuideSettings.guidesVisible ?? true);
+    setSelectedGuideId(restoredGuideSettings.selectedGuideId || "");
+    setReferenceSize(restoredGuideSettings.referenceSize || "M");
+    setCapStyle(restoredGuideSettings.capStyle || "baseball");
+    setMeasurementUnit(["cm", "mm"].includes(restoredGuideSettings.measurementUnit)
+      ? restoredGuideSettings.measurementUnit
+      : "cm");
+    setChildTable(restoredGuideSettings.childTable || "age-dimensions");
+    setChildAgeId(restoredGuideSettings.childAgeId || "newborn");
+    setGuideDimensions(restoredGuideSettings.guideDimensions || {});
+    setSurfaceMeasurements(restoredGuideSettings.surfaceMeasurements || {});
+  }
+  const [referenceBleedMm, setReferenceBleedMm] = useState(3);
+  const [referenceSafeMarginMm, setReferenceSafeMarginMm] = useState(4);
   const modelGuideFamily = getPrintGuideFamily(model);
   const ageOptions = modelGuideFamily === "infant-shirt" ? getInfantAgeOptions(childTable) : [];
   const activeAgeId = ageOptions.find((age) => age.id === childAgeId)?.id || ageOptions[0]?.id;
-  const guides = modelGuideFamily === "infant-shirt" && childTable === "age-dimensions"
-    ? []
-    : getPrintGuidesForSurface(model, surface, { childTable, ageId: activeAgeId });
-  const visibleGuides = modelGuideFamily === "infant-shirt" && childTable === "recommended-prints"
-    ? guides.filter((guide) => guide.id === `infant-print-${activeAgeId}` || guide.id === "infant-chest-logo")
-    : guides;
-  const selectedGuide = visibleGuides.find((guide) => guide.id === selectedGuideId) || visibleGuides[0];
   const productSizes = Array.isArray(model?.variant_schema?.sizes)
     ? model.variant_schema.sizes.map((size) =>
       typeof size === "string" ? size : size?.id || size?.value || size?.label,
     ).filter(Boolean)
     : [];
-  const sizeOptions = productSizes.length ? productSizes : ["M", "L"];
+  const sizeOptions = modelGuideFamily === "shirt"
+    ? ADULT_SHIRT_SIZE_RECOMMENDATIONS.map(({ id }) => id)
+    : modelGuideFamily === "infant-shirt"
+      ? INFANT_SHIRT_SIZE_RECOMMENDATIONS.map(({ id }) => id)
+      : productSizes.length ? productSizes : ["M", "L"];
   const activeSize = sizeOptions.includes(referenceSize)
     ? referenceSize
     : sizeOptions.includes("M") ? "M" : sizeOptions[0];
-  const activeReference = modelGuideFamily === "infant-shirt" ? activeAgeId : activeSize;
+  const activeReference = activeSize;
+  const guideOptions = { childTable, ageId: activeAgeId, size: activeSize, capStyle };
+  const referenceGuides = getPrintGuideRecommendations(model, surface, guideOptions);
+  const visibleReferenceGuides = modelGuideFamily === "infant-shirt"
+    ? referenceGuides.filter((guide) => guide.id === `infant-print-${activeAgeId}`
+      || guide.id === "infant-chest-logo"
+      || guide.id === `infant-shirt-size-${activeSize.toLowerCase()}`)
+    : referenceGuides;
+  const guides = guideSurfaceVerified
+    ? getPrintGuidesForSurface(model, surface, guideOptions)
+    : [];
+  const visibleGuides = modelGuideFamily === "infant-shirt"
+    ? guides.filter((guide) => guide.id === `infant-print-${activeAgeId}`
+      || guide.id === "infant-chest-logo"
+      || guide.id === `infant-shirt-size-${activeSize.toLowerCase()}`)
+    : guides;
+  const selectedGuide = visibleReferenceGuides.find((guide) => guide.id === selectedGuideId)
+    || visibleReferenceGuides[0];
   const guideKey = selectedGuide
     ? `${productRef}:${surfaceId}:${childTable}:${activeReference}:${selectedGuide.id}`
     : "";
   const activeDimensions = selectedGuide
     ? guideDimensions[guideKey] || {
-      widthCm: selectedGuide.widthCm,
-      heightCm: selectedGuide.heightCm,
+      widthMm: selectedGuide.widthMm ?? selectedGuide.widthRangeMm?.[1],
+      heightMm: selectedGuide.heightMm ?? selectedGuide.heightRangeMm?.[1],
     }
     : null;
   const guideRects = visibleGuides.map((guide, index) => {
     const key = `${productRef}:${surfaceId}:${childTable}:${activeReference}:${guide.id}`;
-    const dimensions = guideDimensions[key] || { widthCm: guide.widthCm, heightCm: guide.heightCm };
+    const dimensions = guideDimensions[key] || {
+      widthMm: guide.widthMm ?? guide.widthRangeMm?.[1],
+      heightMm: guide.heightMm ?? guide.heightRangeMm?.[1],
+    };
     return {
       guide,
       dimensions,
@@ -87,6 +169,12 @@ const TshirtCanvas = ({
   }).filter(({ rect }) => rect);
   const selectedGuideRect = guideRects.find(({ guide }) => guide.id === selectedGuide?.id)?.rect;
   useEffect(() => {
+    onGuideSettingsChange?.(settingsKey, {
+      guidesVisible, selectedGuideId, referenceSize, capStyle, measurementUnit,
+      childTable, childAgeId, guideDimensions, surfaceMeasurements,
+    });
+  }, [settingsKey, guidesVisible, selectedGuideId, referenceSize, capStyle, measurementUnit, childTable, childAgeId, guideDimensions, surfaceMeasurements, onGuideSettingsChange]);
+  useEffect(() => {
     const frame = frameRef.current;
     const container = layoutMode === "flat"
       ? frame?.closest(".flat-surface-card") || frame?.closest(".canvas-viewport") || frame?.parentElement
@@ -94,14 +182,19 @@ const TshirtCanvas = ({
     if (!container || typeof ResizeObserver === "undefined") return;
 
     const updateScale = () => {
-      const availableWidth = container.clientWidth - 16;
       const controlsHeight = guidePanelRef.current?.getBoundingClientRect().height || 0;
       const headingHeight = layoutMode === "flat"
         ? container.querySelector(".flat-surface-heading")?.getBoundingClientRect().height || 0
         : 0;
-      const availableHeight = container.clientHeight - controlsHeight - headingHeight - 28;
-      if (availableWidth <= 0 || availableHeight <= 0) return;
-      setDisplayScale(Math.min(1, availableWidth / width, availableHeight / height));
+      const scale = calculateSurfaceDisplayScale({
+        containerWidth: container.clientWidth,
+        containerHeight: container.clientHeight,
+        canvasWidth: width,
+        canvasHeight: height,
+        controlsHeight,
+        headingHeight,
+      });
+      if (scale !== null) setDisplayScale(scale);
     };
 
     const observer = new ResizeObserver(updateScale);
@@ -113,34 +206,86 @@ const TshirtCanvas = ({
 
   const updateGuideDimension = (axis, value) => {
     if (!selectedGuide || !guideKey) return;
-    const field = axis === "width" ? "widthCm" : "heightCm";
+    const field = axis === "width" ? "widthMm" : "heightMm";
+    const parsed = Number(value);
+    if (!Number.isFinite(parsed)) return;
+    const millimeters = measurementUnit === "cm" ? parsed * 10 : parsed;
     setGuideDimensions((current) => ({
       ...current,
       [guideKey]: {
         ...activeDimensions,
-        [field]: clampPrintGuideDimension(value, selectedGuide, axis),
+        [field]: clampPrintGuideDimension(
+          millimeters,
+          selectedGuide,
+          axis,
+        ),
       },
     }));
   };
 
+  const updateSurfaceMeasurement = (field, value) => {
+    const parsed = value === "" ? null : Number(value);
+    const millimeters = parsed === null || !Number.isFinite(parsed)
+      ? null
+      : measurementUnit === "cm" ? parsed * 10 : parsed;
+    setSurfaceMeasurements((current) => {
+      const next = { ...current };
+      if (millimeters === null) delete next[field];
+      else next[field] = millimeters;
+      return next;
+    });
+  };
+
+  const centerSelectedDesign = (fitToZone = false) => {
+    const canvas = activeFabricCanvas;
+    const object = canvas?.getActiveObject?.();
+    if (!canvas || !object || !selectedGuideRect) return;
+    if (fitToZone) {
+      const bounds = object.getBoundingRect();
+      if (!bounds.width || !bounds.height) return;
+      const factor = Math.min(
+        selectedGuideRect.width / bounds.width,
+        selectedGuideRect.height / bounds.height,
+        canvas.width / bounds.width,
+        canvas.height / bounds.height,
+      );
+      object.set({ scaleX: object.scaleX * factor, scaleY: object.scaleY * factor });
+    }
+    object.setPositionByOrigin(
+      new Point(selectedGuideRect.x + selectedGuideRect.width / 2, selectedGuideRect.y + selectedGuideRect.height / 2),
+      "center",
+      "center",
+    );
+    object.setCoords();
+    if (!constrainImageToCanvas(canvas, object)) {
+      const bounds = object.getBoundingRect();
+      const dx = bounds.left < 0 ? -bounds.left : bounds.left + bounds.width > canvas.width ? canvas.width - bounds.left - bounds.width : 0;
+      const dy = bounds.top < 0 ? -bounds.top : bounds.top + bounds.height > canvas.height ? canvas.height - bounds.top - bounds.height : 0;
+      if (dx || dy) object.set({ left: object.left + dx, top: object.top + dy });
+      object.setCoords();
+    }
+    canvas.requestRenderAll();
+    canvas.fire("object:modified", { target: object });
+  };
+
   return (
     <div className="flex flex-col items-center gap-2" style={{ width: width * displayScale }}>
-      {(guides.length > 0 || modelGuideFamily === "infant-shirt") && (
+      {(visibleReferenceGuides.length > 0 || modelGuideFamily === "infant-shirt") && (
         <section
           ref={guidePanelRef}
           aria-label="Guías de impresión"
           className="w-full rounded-xl border border-[#e2e4ed] bg-white p-2 text-gray-800 shadow-sm"
         >
           <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
-            <label className="flex min-w-0 items-center gap-2 text-[11px] font-bold">
+      {guideSurfaceVerified && guides.length > 0 && <label className="flex min-w-0 items-center gap-2 text-[11px] font-bold">
               <input
                 type="checkbox"
                 checked={guidesVisible}
                 onChange={(event) => setGuidesVisible(event.target.checked)}
-                className="accent-[#7866c2]"
+                className="accent-[#64851c]"
               />
               Mostrar guías
-            </label>
+            </label>}
             {modelGuideFamily === "infant-shirt" && (
               <>
                 <label className="min-w-0 text-[11px] font-semibold">
@@ -154,8 +299,8 @@ const TshirtCanvas = ({
                     className="mt-0.5 w-full rounded-md border border-[#e2e4ed] bg-white px-1.5 py-1 text-xs"
                     aria-label="Tabla de medidas infantiles"
                   >
-                    <option value="age-dimensions">Ancho y alto por edad</option>
-                    <option value="recommended-prints">Estampados recomendados</option>
+                    <option value="age-dimensions">Referencia previa por edad</option>
+                    <option value="recommended-prints">Estampados previos por edad</option>
                   </select>
                 </label>
                 <label className="min-w-0 text-[11px] font-semibold">
@@ -174,27 +319,36 @@ const TshirtCanvas = ({
                 </label>
               </>
             )}
-            {visibleGuides.length > 0 && <label className="min-w-0 text-[11px] font-semibold">
-              Zona de estampado
+            {visibleReferenceGuides.length > 0 && <label className="min-w-0 text-[11px] font-semibold">
+              Zona / referencia
               <select
                 value={selectedGuide?.id || ""}
                 onChange={(event) => setSelectedGuideId(event.target.value)}
                 className="mt-0.5 w-full rounded-md border border-[#e2e4ed] bg-white px-1.5 py-1 text-xs"
                 aria-label="Zona de estampado"
               >
-                {visibleGuides.map((guide) => (
+                {visibleReferenceGuides.map((guide) => (
                   <option key={guide.id} value={guide.id}>
                     {guide.label}
                   </option>
                 ))}
               </select>
             </label>}
-            {modelGuideFamily === "shirt" && (
+            {(modelGuideFamily === "shirt" || modelGuideFamily === "infant-shirt") && (
               <label className="min-w-0 text-[11px] font-semibold">
-                Talle de referencia
+                Talle de referencia DTF
                 <select
                   value={activeSize}
-                  onChange={(event) => setReferenceSize(event.target.value)}
+                  onChange={(event) => {
+                    const nextSize = event.target.value;
+                    if (selectedGuideId === `shirt-size-${activeSize.toLowerCase()}`) {
+                      setSelectedGuideId(`shirt-size-${nextSize.toLowerCase()}`);
+                    }
+                    if (selectedGuideId === `infant-shirt-size-${activeSize.toLowerCase()}`) {
+                      setSelectedGuideId(`infant-shirt-size-${nextSize.toLowerCase()}`);
+                    }
+                    setReferenceSize(nextSize);
+                  }}
                   className="mt-0.5 w-full rounded-md border border-[#e2e4ed] bg-white px-1.5 py-1 text-xs"
                   aria-label="Talle de referencia de la guía"
                 >
@@ -202,44 +356,119 @@ const TshirtCanvas = ({
                 </select>
               </label>
             )}
+            {modelGuideFamily === "cap" && (
+              <label className="min-w-0 text-[11px] font-semibold">
+                Tipo de gorra
+                <select
+                  value={capStyle}
+                  onChange={(event) => setCapStyle(event.target.value)}
+                  className="mt-0.5 w-full rounded-md border border-[#e2e4ed] bg-white px-1.5 py-1 text-xs"
+                  aria-label="Tipo de gorra para guía DTF"
+                >
+                  <option value="baseball">Béisbol clásica</option>
+                  <option value="fitted">Fitted</option>
+                  <option value="trucker">Trucker</option>
+                  <option value="bucket">Bucket hat</option>
+                  <option value="beanie">Beanie</option>
+                </select>
+              </label>
+            )}
+            <label className="min-w-0 text-[11px] font-semibold">
+              Unidad de medida
+              <select
+                value={measurementUnit}
+                onChange={(event) => setMeasurementUnit(event.target.value)}
+                className="mt-0.5 w-full rounded-md border border-[#e2e4ed] bg-white px-1.5 py-1 text-xs"
+                aria-label="Unidad de medida"
+              >
+                <option value="cm">Centímetros (cm)</option>
+                <option value="mm">Milímetros (mm)</option>
+              </select>
+            </label>
             {selectedGuide && activeDimensions && (
               <>
                 {["width", "height"].map((axis) => {
-                  const field = axis === "width" ? "widthCm" : "heightCm";
+                  const field = axis === "width" ? "widthMm" : "heightMm";
                   const bounds = getPrintGuideDimensionBounds(selectedGuide, axis);
+                  const unitLabel = measurementUnit;
+                  const factor = measurementUnit === "cm" ? 10 : 1;
                   return (
                     <label key={axis} className="min-w-0 text-[11px] font-semibold">
-                      {axis === "width" ? "Ancho (cm)" : "Alto (cm)"}
+                      {axis === "width" ? `Ancho (${unitLabel})` : `Alto (${unitLabel})`}
                       <input
                         type="number"
                         inputMode="decimal"
-                        min={bounds.min}
-                        max={bounds.max}
-                        step="0.1"
-                        value={activeDimensions[field]}
+                        min={bounds.min / factor}
+                        max={bounds.max === undefined
+                          ? undefined
+                          : bounds.max / factor}
+                        step={measurementUnit === "mm" ? "0.01" : "0.001"}
+                        value={formatLength(activeDimensions[field], measurementUnit)}
                         onChange={(event) => updateGuideDimension(axis, event.target.value)}
                         className="mt-0.5 w-full rounded-md border border-[#e2e4ed] bg-white px-1.5 py-1 text-xs"
-                        aria-label={axis === "width" ? "Ancho de la guía en centímetros" : "Alto de la guía en centímetros"}
+                        aria-label={axis === "width"
+                          ? `Ancho de la guía en ${unitLabel}`
+                          : `Alto de la guía en ${unitLabel}`}
                       />
                     </label>
                   );
                 })}
               </>
             )}
+            {selectedGuide && (
+              <div className="col-span-full flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => centerSelectedDesign(false)}
+                  disabled={!selectedGuideRect || !activeFabricCanvas?.getActiveObject?.()}
+                  className="rounded-md border border-[#e2e4ed] px-2 py-1 text-[10px] font-bold disabled:opacity-50"
+                >Centrar diseño seleccionado</button>
+                {selectedGuideRect && <button
+                  type="button"
+                  onClick={() => centerSelectedDesign(true)}
+                  disabled={!activeFabricCanvas?.getActiveObject?.() || !selectedGuideRect}
+                  className="rounded-md bg-[#e8f4d0] px-2 py-1 text-[10px] font-bold disabled:opacity-50"
+                >Ajustar diseño a la zona</button>}
+              </div>
+            )}
           </div>
+          {modelGuideFamily === "shirt" && (
+            <table className="mt-2 w-full text-left text-[10px]" aria-label="Recomendaciones DTF por talle adulto">
+              <thead><tr><th>Talle</th><th>Ancho recomendado (cm)</th><th>Alto recomendado (cm)</th></tr></thead>
+              <tbody>{ADULT_SHIRT_SIZE_RECOMMENDATIONS.map((row) => (
+                <tr key={row.id} aria-current={activeSize === row.id ? "true" : undefined}>
+                  <td>{row.label}</td>
+                  <td>{formatLength(row.widthRangeMm[0], "cm")}{row.widthRangeMm[0] !== row.widthRangeMm[1] ? `–${formatLength(row.widthRangeMm[1], "cm")}` : ""}</td>
+                  <td>{formatLength(row.heightRangeMm[0], "cm")}{row.heightRangeMm[0] !== row.heightRangeMm[1] ? `–${formatLength(row.heightRangeMm[1], "cm")}` : ""}</td>
+                </tr>
+              ))}</tbody>
+            </table>
+          )}
+          {modelGuideFamily === "infant-shirt" && (
+            <table className="mt-2 w-full text-left text-[10px]" aria-label="Recomendaciones DTF por talle infantil">
+              <thead><tr><th>Talle</th><th>Ancho recomendado (cm)</th><th>Alto recomendado (cm)</th></tr></thead>
+              <tbody>{INFANT_SHIRT_SIZE_RECOMMENDATIONS.map((row) => (
+                <tr key={row.id} aria-current={activeSize === row.id ? "true" : undefined}>
+                  <td>{row.label}</td>
+                  <td>{formatLength(row.widthRangeMm[0], "cm")}{row.widthRangeMm[0] !== row.widthRangeMm[1] ? `–${formatLength(row.widthRangeMm[1], "cm")}` : ""}</td>
+                  <td>{formatLength(row.heightRangeMm[0], "cm")}{row.heightRangeMm[0] !== row.heightRangeMm[1] ? `–${formatLength(row.heightRangeMm[1], "cm")}` : ""}</td>
+                </tr>
+              ))}</tbody>
+            </table>
+          )}
           {modelGuideFamily === "infant-shirt" && childTable === "age-dimensions" && (
             <table className="mt-2 w-full text-left text-[10px]" aria-label="Ancho y alto de referencia por edad">
-              <thead><tr><th>Edad</th><th>Ancho (cm)</th><th>Alto (cm)</th></tr></thead>
+              <thead><tr><th>Edad · referencia previa</th><th>Ancho (cm)</th><th>Alto (cm)</th></tr></thead>
               <tbody>{CHILD_BODY_SIZE_REFERENCES.map((row) => (
-                <tr key={row.id}><td>{row.label}</td><td>{row.widthRangeCm[0]}–{row.widthRangeCm[1]}</td><td>{row.heightRangeCm[0]}–{row.heightRangeCm[1]}</td></tr>
+                <tr key={row.id}><td>{row.label}</td><td>{formatLength(row.widthRangeMm[0], "cm")}–{formatLength(row.widthRangeMm[1], "cm")}</td><td>{formatLength(row.heightRangeMm[0], "cm")}–{formatLength(row.heightRangeMm[1], "cm")}</td></tr>
               ))}</tbody>
             </table>
           )}
           {modelGuideFamily === "infant-shirt" && childTable === "recommended-prints" && (
-            <table className="mt-2 w-full text-left text-[10px]" aria-label="Tamaños de estampado recomendados por edad">
-              <thead><tr><th>Estampado</th><th>Ancho (cm)</th><th>Alto (cm)</th></tr></thead>
+            <table className="mt-2 w-full text-left text-[10px]" aria-label="Tamaños previos por edad, pendientes de validación">
+              <thead><tr><th>Referencia previa · edad</th><th>Ancho (cm)</th><th>Alto (cm)</th></tr></thead>
               <tbody>{CHILD_RECOMMENDED_PRINT_SIZES.map((row) => (
-                <tr key={row.id}><td>{row.label}</td><td>{row.widthCm}</td><td>{row.heightCm}</td></tr>
+                <tr key={row.id}><td>{row.label}</td><td>{formatLength(row.widthMm, "cm")}</td><td>{formatLength(row.heightMm, "cm")}</td></tr>
               ))}</tbody>
             </table>
           )}
@@ -249,15 +478,158 @@ const TshirtCanvas = ({
               Superficie completa de la prenda
             </span>
             <span className="inline-flex items-center gap-1.5">
-              <span className="h-3 w-3 border-2 border-violet-700 bg-violet-200/70" aria-hidden="true" />
+              <span className="h-3 w-3 border-2 border-[#64851c] bg-[#e8f4d0]" aria-hidden="true" />
               Zona de estampado
             </span>
           </div>
           <p className="mt-1 text-[10px] leading-relaxed text-gray-600">
-            La imagen aparece dentro de esta zona para que puedas moverla, cambiar su tamaño, girarla y personalizarla. Las medidas son orientativas y sirven como referencia del estampado.
+            Vista centrada para comparar tamaño; la fuente no define una posición exacta sobre este modelo. Selecciona el diseño para moverlo, girarlo o ajustar sus proporciones; usa “Ajustar diseño a la zona” para encajarlo conservando la proporción.
             <span className="block font-semibold">No son medidas de fabricación verificadas.</span>
           </p>
+          {!guideSurfaceVerified && (
+            <p role="status" className="mt-1 rounded border border-amber-300 bg-amber-50 p-1.5 text-[10px] text-amber-900">
+              Recomendación informativa: el catálogo no declara dimensiones físicas verificadas para esta superficie. No se dibuja ni se sincroniza una zona sobre el producto.
+            </p>
+          )}
+          <p className="mt-1 text-[10px] text-gray-600">
+            Técnica: {modelGuideFamily === "uvDtf" ? "UV DTF" : "DTF textil"}. Fuente: {" "}
+            {selectedGuide?.source ? (
+              <a href={selectedGuide.source} target="_blank" rel="noreferrer" className="underline">
+                {selectedGuide.source.includes("/products/") ? "guía específica de gorras" : "guía general"}
+              </a>
+            ) : "referencia previa de ANATHEL, no incluida en la fuente cargada"}; recomendaciones orientativas almacenadas en mm.
+          </p>
+          {selectedGuide?.status === "unverified-legacy" && (
+            <p role="status" className="mt-1 rounded border border-amber-300 bg-amber-50 p-1.5 text-[10px] text-amber-900">
+              Este dato infantil procede de la guía previa de ANATHEL y no de la fuente DTF actual. Requiere validación antes de producción.
+            </p>
+          )}
+          {selectedGuide?.status === "conflicting-reference" && (
+            <p role="status" className="mt-1 rounded border border-amber-300 bg-amber-50 p-1.5 text-[10px] text-amber-900">
+              La fuente publica dos recomendaciones contradictorias para este tipo de gorra. Se conservan ambas; valida la superficie del modelo antes de elegir.
+            </p>
+          )}
+          {selectedGuide?.status === "reference-only" && (
+            <p role="status" className="mt-1 rounded border border-amber-300 bg-amber-50 p-1.5 text-[10px] text-amber-900">
+              Envoltura de referencia solamente. No se aplica sin circunferencia, altura útil y geometría verificadas para este modelo.
+            </p>
+          )}
         </section>
+      )}
+      {guideSurfaceVerified && (
+        <p
+          className="w-full text-center text-[10px] font-medium text-gray-600"
+          aria-label="Dimensiones físicas de la superficie imprimible"
+        >
+          Superficie imprimible (referencia del catálogo):{" "}
+          {formatLength(physicalDimensions.widthMm, measurementUnit)} ×{" "}
+          {formatLength(physicalDimensions.heightMm, measurementUnit)} {measurementUnit}
+        </p>
+      )}
+      {modelGuideFamily && !guideSurfaceVerified && !isProvisionalCatalogModel && (
+        <p role="status" className="w-full rounded-lg border border-amber-300 bg-white px-2 py-1.5 text-center text-[10px] text-amber-900">
+          El catálogo no informa dimensiones físicas para esta superficie. El lienzo 2D no está calibrado y no se mostrarán guías con medidas supuestas.
+        </p>
+      )}
+      {modelGuideFamily === "uvDtf" && (
+        <details className="w-full rounded-lg border border-[#e2e4ed] bg-white p-2 text-[10px] text-gray-700">
+          <summary className="cursor-pointer font-bold">Registrar datos físicos del producto</summary>
+          <p className="mt-1 text-amber-900">
+            Datos de referencia aportados por el usuario. No verifican la geometría ni habilitan una zona sobre el modelo 3D.
+          </p>
+          <div className="mt-2 grid grid-cols-2 gap-2 sm:grid-cols-3">
+            {[
+              ["widthMm", "Ancho imprimible"],
+              ["heightMm", "Alto imprimible"],
+              ["diameterMm", "Diámetro"],
+              ["circumferenceMm", "Circunferencia"],
+              ["printableHeightMm", "Altura útil"],
+              ["edgeMarginMm", "Distancia a bordes"],
+            ].map(([field, label]) => (
+              <label key={field} className="font-semibold">
+                {label} ({measurementUnit})
+                <input
+                  type="number"
+                  min="0"
+                  step={measurementUnit === "cm" ? "0.001" : "0.01"}
+                  value={surfaceMeasurements[field] == null
+                    ? ""
+                    : formatLength(surfaceMeasurements[field], measurementUnit)}
+                  onChange={(event) => updateSurfaceMeasurement(field, event.target.value)}
+                  aria-label={`${label} (${measurementUnit})`}
+                  className="mt-0.5 w-full rounded-md border border-[#e2e4ed] bg-white px-1.5 py-1 text-xs"
+                />
+              </label>
+            ))}
+          </div>
+          <fieldset className="mt-2">
+            <legend className="font-semibold">Superficies declaradas para registro</legend>
+            <div className="flex flex-wrap gap-x-3 gap-y-1">
+              {[["front", "Frontal"], ["back", "Trasera"], ["side", "Lateral"], ["wrap", "Envolvente"]].map(([id, label]) => (
+                <label key={id} className="inline-flex items-center gap-1">
+                  <input
+                    type="checkbox"
+                    checked={Boolean(surfaceMeasurements.printableSurfaces?.[id])}
+                    onChange={(event) => setSurfaceMeasurements((current) => ({
+                      ...current,
+                      printableSurfaces: { ...current.printableSurfaces, [id]: event.target.checked },
+                    }))}
+                  />
+                  {label}
+                </label>
+              ))}
+            </div>
+          </fieldset>
+          <label className="mt-2 block font-semibold">
+            Zonas excluidas (asas, tapas, uniones, curvaturas u otras)
+            <textarea
+              value={surfaceMeasurements.excludedZones || ""}
+              onChange={(event) => setSurfaceMeasurements((current) => ({ ...current, excludedZones: event.target.value }))}
+              rows={2}
+              className="mt-0.5 w-full rounded-md border border-[#e2e4ed] bg-white px-1.5 py-1 text-xs"
+              aria-label="Zonas excluidas del estampado"
+            />
+          </label>
+        </details>
+      )}
+      {isProvisionalCatalogModel && (
+        <section role="status" className="w-full rounded-lg border border-amber-400 bg-amber-50 p-2 text-[10px] leading-relaxed text-amber-950" aria-label="Estado provisional del producto">
+          <p className="font-black">PROVISIONAL — MEDIDAS Y GEOMETRÍA PENDIENTES DE VALIDACIÓN DEL FABRICANTE.</p>
+          <p>Edición 2D de referencia sin escala física. La representación circular procede de una superficie declarada y no confirma el contorno de corte ni una salida circular de producción.</p>
+        </section>
+      )}
+      {isProvisionalAluminum && (
+        <section className="w-full rounded-lg border border-amber-400 bg-amber-50 p-2 text-[10px] leading-relaxed text-amber-950" aria-label="Estado provisional de placa de aluminio">
+          <p className="font-black">PROVISIONAL — MEDIDAS Y GEOMETRÍA PENDIENTES DE VALIDACIÓN DEL FABRICANTE.</p>
+          <p>Este lienzo 2D no está calibrado. La proporción 2:3 y las esquinas redondeadas son solo una representación visual; 200 × 300 mm son dimensiones de referencia, no verificadas.</p>
+          <div className="mt-2 grid grid-cols-2 gap-2">
+            <label className="font-semibold">Sangrado orientativo (mm)
+              <select value={referenceBleedMm} onChange={(event) => setReferenceBleedMm(Number(event.target.value))} className="mt-0.5 block w-full rounded border border-amber-300 bg-white px-2 py-1">
+                <option value={2}>2 mm</option><option value={3}>3 mm</option>
+              </select>
+            </label>
+            <label className="font-semibold">Margen seguro orientativo (mm)
+              <select value={referenceSafeMarginMm} onChange={(event) => setReferenceSafeMarginMm(Number(event.target.value))} className="mt-0.5 block w-full rounded border border-amber-300 bg-white px-2 py-1">
+                <option value={3}>3 mm</option><option value={4}>4 mm</option><option value={5}>5 mm</option>
+              </select>
+            </label>
+          </div>
+          <p className="mt-1">Guías esquemáticas calculadas sobre dimensiones de referencia. No representan corte ni área imprimible verificados; confirmar con el proveedor.</p>
+        </section>
+      )}
+      {!guides.length && modelGuideFamily !== "infant-shirt" && guideSurfaceVerified && (
+        <label className="w-full text-center text-[10px] font-semibold text-gray-700">
+          Unidad de medida
+          <select
+            value={measurementUnit}
+            onChange={(event) => setMeasurementUnit(event.target.value)}
+            className="ml-2 rounded-md border border-[#e2e4ed] bg-white px-2 py-1 text-xs"
+            aria-label="Unidad de medida"
+          >
+            <option value="cm">cm</option>
+            <option value="mm">mm</option>
+          </select>
+        </label>
       )}
       <div
         ref={frameRef}
@@ -288,6 +660,29 @@ const TshirtCanvas = ({
               <span className="text-[11px] font-semibold">{surface?.label || "Área de impresión"}</span>
             </div>
           )}
+          {isProvisionalAluminum && (
+            <svg
+              className="pointer-events-none absolute inset-0 z-20 h-full w-full"
+              viewBox={`0 0 ${width} ${height}`}
+              role="img"
+              aria-label="Guías orientativas, no verificadas"
+            >
+              <rect
+                x={referenceBleedMm * width / 200}
+                y={referenceBleedMm * height / 300}
+                width={width * (1 - 2 * referenceBleedMm / 200)}
+                height={height * (1 - 2 * referenceBleedMm / 300)}
+                fill="none" stroke="#d97706" strokeDasharray="8 5" strokeWidth="2"
+              />
+              <rect
+                x={(referenceBleedMm + referenceSafeMarginMm) * width / 200}
+                y={(referenceBleedMm + referenceSafeMarginMm) * height / 300}
+                width={width * (1 - 2 * (referenceBleedMm + referenceSafeMarginMm) / 200)}
+                height={height * (1 - 2 * (referenceBleedMm + referenceSafeMarginMm) / 300)}
+                fill="none" stroke="#64851c" strokeDasharray="5 4" strokeWidth="2"
+              />
+            </svg>
+          )}
           <canvas
             ref={canvasRef}
             className="absolute inset-0 z-10"
@@ -302,7 +697,7 @@ const TshirtCanvas = ({
             >
               {guideRects.map(({ guide, rect }) => {
                 const isSelected = guide.id === selectedGuide?.id;
-                const stroke = isSelected ? "#7866c2" : "#858b99";
+                const stroke = isSelected ? "#64851c" : "#858b99";
                 return (
                   <g key={guide.id}>
                     <rect
@@ -310,7 +705,7 @@ const TshirtCanvas = ({
                       y={rect.y}
                       width={rect.width}
                       height={rect.height}
-                      fill={isSelected ? "rgba(120,102,194,0.18)" : "transparent"}
+                      fill={isSelected ? "rgba(163,214,53,0.24)" : "transparent"}
                       stroke={stroke}
                       strokeWidth={(isSelected ? 2.5 : 1.5) / displayScale}
                       strokeDasharray={`${8 / displayScale} ${5 / displayScale}`}

@@ -1,17 +1,37 @@
 import { CANVAS_CONFIG } from "../constants/designConstants.js";
 
+const MILLIMETERS_PER_UNIT = {
+  mm: 1,
+  cm: 10,
+  in: 25.4,
+};
+
+export function convertLength(value, fromUnit, toUnit) {
+  const numericValue = Number(value);
+  const fromFactor = MILLIMETERS_PER_UNIT[fromUnit];
+  const toFactor = MILLIMETERS_PER_UNIT[toUnit];
+  if (!Number.isFinite(numericValue) || !fromFactor || !toFactor) {
+    throw new RangeError("La medida o unidad no es válida.");
+  }
+  return numericValue * fromFactor / toFactor;
+}
+
+export function formatLength(valueMm, unit) {
+  const converted = convertLength(valueMm, "mm", unit);
+  return String(Number(converted.toFixed(6)));
+}
+
 export function getProductSurfaces(model) {
   if (Array.isArray(model?.print_surfaces)) {
     return model.print_surfaces.filter((surface) =>
       typeof surface?.id === "string" &&
-      surface.id.trim().length > 0 &&
-      Boolean(getSurfacePhysicalDimensions(surface)),
+      surface.id.trim().length > 0,
     );
   }
   if (model?.id === "tee-classic") {
     return [
-      { id: "front", label: "Frente", widthMm: 300, heightMm: 400 },
-      { id: "back", label: "Espalda", widthMm: 300, heightMm: 400 },
+      { id: "front", label: "Frente" },
+      { id: "back", label: "Espalda" },
     ];
   }
   return [];
@@ -22,8 +42,22 @@ export function getSurfaceCanvasSize(surface, productRef) {
     return CANVAS_CONFIG;
   }
 
-  const widthMm = Number(surface?.widthMm || surface?.diameterMm || 300);
-  const heightMm = Number(surface?.heightMm || surface?.diameterMm || 300);
+  const physicalDimensions = getSurfacePhysicalDimensions(surface);
+  if (!physicalDimensions) {
+    const aspectRatio = Number(surface?.designAspectRatio);
+    if (Number.isFinite(aspectRatio) && aspectRatio > 0) {
+      const width = aspectRatio <= 1
+        ? Math.round(CANVAS_CONFIG.height * aspectRatio)
+        : CANVAS_CONFIG.width;
+      const height = aspectRatio <= 1
+        ? CANVAS_CONFIG.height
+        : Math.round(CANVAS_CONFIG.width / aspectRatio);
+      return { width: Math.max(1, width), height: Math.max(1, height) };
+    }
+    return CANVAS_CONFIG;
+  }
+
+  const { widthMm, heightMm } = physicalDimensions;
   const scale = Math.min(CANVAS_CONFIG.width / widthMm, CANVAS_CONFIG.height / heightMm);
 
   return {
@@ -33,6 +67,7 @@ export function getSurfaceCanvasSize(surface, productRef) {
 }
 
 export function getSurfacePhysicalDimensions(surface) {
+  if (surface?.physicalDimensionsVerified === false) return null;
   const diameterMm = Number(surface?.diameterMm);
   const widthMm = Number(surface?.widthMm) || diameterMm;
   const heightMm = Number(surface?.heightMm) || diameterMm;
@@ -71,7 +106,9 @@ export function adaptCanvasToSurface(canvasJson, sourceSize, targetSize) {
 }
 
 export function getProductionSize(model, surface) {
-  const dpi = Number(model?.production_template?.resolutionDpi) || 300;
+  if (model?.productionEnabled === false || model?.provisional === true) return null;
+  const dpi = Number(model?.production_template?.resolutionDpi);
+  if (!Number.isFinite(dpi) || dpi <= 0) return null;
   const format = model?.production_template?.format || "PNG";
   const colorMode = model?.production_template?.colorMode || "sRGB";
   const widthMm = Number(surface?.widthMm || surface?.diameterMm || 0);

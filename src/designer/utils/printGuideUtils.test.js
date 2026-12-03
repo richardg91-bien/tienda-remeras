@@ -1,132 +1,172 @@
 import { describe, expect, it } from "vitest";
 import {
-  CAP_PRINT_ZONES,
-  CHILD_BODY_SIZE_REFERENCES,
-  CHILD_RECOMMENDED_PRINT_SIZES,
+  ADULT_SHIRT_SIZE_RECOMMENDATIONS,
+  INFANT_SHIRT_SIZE_RECOMMENDATIONS,
   PRINT_GUIDE_PROFILES,
-  clampPrintGuideDimension,
-  getPrintGuideDimensionBounds,
+  PRINT_GUIDE_SOURCE,
   getPrintGuideFamily,
-  getPrintGuideProductOptions,
+  getPrintGuideRecommendations,
   getPrintGuideRect,
-  getInfantAgeOptions,
   getPrintGuidesForSurface,
-  getPrintGuidesForSelection,
+  normalizePrintGuideSettingsToMillimeters,
 } from "./printGuideUtils.js";
-import {
-  centimetersToMillimeters,
-  millimetersToCanvasPixels,
-  millimetersToCentimeters,
-} from "./surfaceUtils.js";
+import { formatLength, millimetersToCanvasPixels } from "./surfaceUtils.js";
 
-describe("print guide measurements", () => {
-  it("provides all four shirt zones on the front and keeps the back unconfigured", () => {
+describe("metric print guide data", () => {
+  it("stores adult and infant size ranges in millimeters without collapsing them", () => {
+    expect(ADULT_SHIRT_SIZE_RECOMMENDATIONS[0]).toMatchObject({
+      id: "S", widthRangeMm: [228.6, 241.3], heightRangeMm: [304.8, 304.8],
+    });
+    expect(ADULT_SHIRT_SIZE_RECOMMENDATIONS.find(({ id }) => id === "4XL")).toMatchObject({
+      widthRangeMm: [304.8, 330.2], heightRangeMm: [330.2, 355.6],
+    });
+    expect(INFANT_SHIRT_SIZE_RECOMMENDATIONS[0]).toMatchObject({
+      id: "XS", widthRangeMm: [190.5, 190.5], heightRangeMm: [254, 254],
+    });
+    expect(INFANT_SHIRT_SIZE_RECOMMENDATIONS.find(({ id }) => id === "L").widthRangeMm)
+      .toEqual([203.2, 215.9]);
+  });
+
+  it("contains DTF locations and exact millimeter conversions", () => {
+    const zones = PRINT_GUIDE_PROFILES.shirt.zones;
+    expect(zones.map(({ id }) => id)).toEqual([
+      "front-full", "front-chest", "left-chest", "short-sleeve", "long-sleeve",
+      "wrist", "side", "upper-back", "back-neck",
+    ]);
+    expect(zones[0]).toMatchObject({ widthMm: 304.8, heightMm: 355.6, technology: "DTF" });
+    expect(zones[3]).toMatchObject({ widthMm: 88.9, heightMm: 88.9 });
+    expect(PRINT_GUIDE_PROFILES.sportsPants.zones.find(({ id }) => id === "pants-full-leg"))
+      .toMatchObject({ widthMm: 101.6, heightMm: 508 });
+  });
+
+  it("preserves cap conflicts with explicit source provenance", () => {
+    const trucker = PRINT_GUIDE_PROFILES.cap.zones.filter(({ capStyle }) => capStyle === "trucker");
+    expect(trucker.map(({ widthMm, heightMm }) => [widthMm, heightMm]))
+      .toEqual([[88.9, 38.1], [158.75, 63.5]]);
+    expect(trucker.every(({ status }) => status === "conflicting-reference")).toBe(true);
+    expect(trucker.map(({ source }) => source)).toEqual([PRINT_GUIDE_SOURCE.generalUrl, PRINT_GUIDE_SOURCE.capUrl]);
+    expect(PRINT_GUIDE_PROFILES.cap.zones.find(({ capStyle }) => capStyle === "bucket"))
+      .toMatchObject({ status: "conflicting-reference" });
+    expect(PRINT_GUIDE_PROFILES.sleeveless.zones[0].status).toBe("requires-validation");
+    const capModel = { id: "cap-standard", name: "Gorra" };
+    const truckerGuides = getPrintGuidesForSurface(capModel, {
+      id: "front-panel", label: "Panel frontal", widthMm: 120, heightMm: 60, physicalDimensionsVerified: true,
+    }, { capStyle: "trucker" });
+    expect(truckerGuides.map(({ id }) => id)).toEqual(["cap-trucker-general", "cap-trucker-specific"]);
+  });
+
+  it("separates UV DTF formats and wraps from textile DTF", () => {
+    expect(PRINT_GUIDE_PROFILES.uvDtf.technology).toBe("UV DTF");
+    expect(PRINT_GUIDE_PROFILES.uvDtf.wraps.map(({ widthMm, heightMm }) => [widthMm, heightMm]))
+      .toEqual([[236.982, 101.6], [236.982, 127]]);
+    expect(PRINT_GUIDE_PROFILES.shirt.technology).toBe("DTF");
+    expect(getPrintGuideFamily({ id: "mug-standard", name: "Taza estándar" })).toBe("uvDtf");
+  });
+
+  it("only projects guides onto existing verified compatible surfaces", () => {
     const shirt = { id: "tee-classic", category: "textil" };
-    expect(getPrintGuidesForSurface(shirt, { id: "front", widthMm: 300, heightMm: 400 }).map(({ widthCm, heightCm }) => [widthCm, heightCm]))
-      .toEqual([[30, 35], [23, 23], [12, 35], [27, 7]]);
-    expect(getPrintGuidesForSurface(shirt, { id: "back" })).toEqual([]);
+    expect(getPrintGuidesForSurface(shirt, { id: "front" })).toEqual([]);
+    expect(getPrintGuidesForSurface(shirt, {
+      id: "front", label: "Frente", widthMm: 300, heightMm: 400, physicalDimensionsVerified: true,
+    }).map(({ id }) => id)).toEqual(["front-full", "front-chest", "left-chest", "shirt-size-m"]);
+    expect(getPrintGuidesForSurface(shirt, {
+      id: "back", widthMm: 300, heightMm: 400, physicalDimensionsVerified: true,
+    }).map(({ id }) => id)).toEqual(["upper-back", "back-neck"]);
+
+    const mug = { id: "mug-standard", name: "Taza estándar" };
+    expect(getPrintGuidesForSurface(mug, {
+      id: "front", widthMm: 220, heightMm: 90, physicalDimensionsVerified: true,
+    }).map(({ id }) => id)).toEqual(["uv-mug"]);
+    expect(getPrintGuidesForSurface(mug, {
+      id: "wrap", widthMm: 237, heightMm: 101.6,
+    })).toEqual([]);
+    expect(getPrintGuidesForSurface(mug, {
+      id: "wrap", widthMm: 237, heightMm: 101.6,
+      wrapDimensionsVerified: true,
+      wrapApplication: "tumbler",
+      physicalDimensionsVerified: true,
+      circumferenceVerified: true,
+      printableHeightVerified: true,
+      circumferenceMm: 237,
+      printableHeightMm: 101.6,
+    }).map(({ id }) => id)).toEqual(["uv-wrap-16oz"]);
   });
 
-  it("provides hoodie zones by their declared printable surface", () => {
-    const hoodie = { id: "hoodie-classic", category: "textil", name: "Hoodie" };
-    expect(getPrintGuideFamily(hoodie)).toBe("hoodie");
-    expect(getPrintGuidesForSurface(hoodie, { id: "front", widthMm: 300, heightMm: 400 })).toHaveLength(3);
-    expect(getPrintGuidesForSurface(hoodie, { id: "back", widthMm: 300, heightMm: 400 })).toMatchObject([
-      { id: "hoodie-back", widthCm: 33.5, heightCm: 37.5 },
-    ]);
-    expect(getPrintGuidesForSurface(hoodie, { id: "sleeve", widthMm: 100, heightMm: 300 })).toMatchObject([
-      { id: "hoodie-sleeve-logo", widthCm: 8, heightCm: 25 },
-    ]);
-    expect(PRINT_GUIDE_PROFILES.hoodie.zones).toHaveLength(5);
+  it("keeps recommendations informational when dimensions are absent or unverified", () => {
+    const shirt = { id: "tee-classic", category: "textil" };
+    const surface = { id: "front", label: "Frente", widthMm: 300, heightMm: 400 };
+    expect(getPrintGuideRecommendations(shirt, surface, { size: "M" }).map(({ id }) => id))
+      .toContain("front-full");
+    expect(getPrintGuidesForSurface(shirt, surface, { size: "M" })).toEqual([]);
+    expect(getPrintGuidesForSurface(shirt, {
+      ...surface, physicalDimensionsVerified: true,
+    }, { size: "M" }).length).toBeGreaterThan(0);
   });
 
-  it("keeps all four cap guides on the front surface only", () => {
-    const cap = { id: "cap-standard", name: "Gorra", category: "accesorios" };
-    expect(getPrintGuideFamily(cap)).toBe("cap");
-    expect(getPrintGuidesForSurface(cap, { id: "front-panel", label: "Panel frontal", widthMm: 120, heightMm: 60 }))
-      .toMatchObject([
-        { widthCm: 10, heightCm: 5 },
-        { widthCm: 12, heightCm: 6 },
-        { widthCm: 6, heightCm: 4 },
-        { widthCm: 5, heightCm: 5 },
-      ]);
-    expect(getPrintGuidesForSelection("cap", { id: "side" })).toEqual([]);
-    expect(getPrintGuideProductOptions({ id: "tee-classic", category: "textil" }))
-      .toMatchObject([{ id: "adult-shirt" }, { id: "infant-shirt" }, { id: "cap" }]);
+  it("requires verified circumference and usable height before offering a complete wrap overlay", () => {
+    const tumbler = { id: "tumbler-16oz", name: "Vaso tumbler" };
+    const base = {
+      id: "wrap", label: "Envoltura", widthMm: 237, heightMm: 101.6,
+      physicalDimensionsVerified: true, wrapDimensionsVerified: true,
+      wrapApplication: "tumbler",
+    };
+    expect(getPrintGuideRecommendations(tumbler, base).map(({ id }) => id)).toEqual(["uv-wrap-16oz"]);
+    expect(getPrintGuidesForSurface(tumbler, base)).toEqual([]);
+    expect(getPrintGuidesForSurface(tumbler, {
+      ...base, circumferenceVerified: true, printableHeightVerified: true,
+      circumferenceMm: 237, printableHeightMm: 101.6,
+    }).map(({ id }) => id)).toEqual(["uv-wrap-16oz"]);
   });
 
-  it("keeps infant age ranges separate from recommended print sizes", () => {
-    expect(CHILD_BODY_SIZE_REFERENCES.map(({ widthRangeCm, heightRangeCm }) => [widthRangeCm, heightRangeCm]))
-      .toEqual([[[8, 10], [8, 10]], [[14, 16], [17, 19]], [[17, 19], [19, 21]], [[18, 20], [24, 26]], [[20, 22], [29, 31]]]);
-    expect(CHILD_RECOMMENDED_PRINT_SIZES.map(({ widthCm, heightCm }) => [widthCm, heightCm]))
-      .toEqual([[15, 18], [18, 20], [19, 25], [21, 30], [8, 8]]);
-    const ageCases = [
-      ["newborn", 9, 9, "8–10 × 8–10 cm"],
-      ["age-1-3", 15, 18, "14–16 × 17–19 cm"],
-      ["age-4-6", 18, 20, "17–19 × 19–21 cm"],
-      ["age-7-11", 19, 25, "18–20 × 24–26 cm"],
-      ["age-12-16", 21, 30, "20–22 × 29–31 cm"],
-    ];
-    expect(getInfantAgeOptions("age-dimensions")).toHaveLength(ageCases.length);
-    for (const [ageId, widthCm, heightCm, referenceRange] of ageCases) {
-      expect(getPrintGuidesForSelection("infant-shirt", { id: "front" }, {
-        childTable: "age-dimensions",
-        ageId,
-      })).toMatchObject([{ widthCm, heightCm, referenceRange }]);
-    }
-
-    const printCases = [
-      ["age-1-3", 15, 18],
-      ["age-4-6", 18, 20],
-      ["age-7-11", 19, 25],
-      ["age-12-16", 21, 30],
-    ];
-    expect(getInfantAgeOptions("recommended-prints")).toHaveLength(printCases.length);
-    for (const [ageId, widthCm, heightCm] of printCases) {
-      expect(getPrintGuidesForSelection("infant-shirt", { id: "front" }, {
-        childTable: "recommended-prints",
-        ageId,
-      })).toMatchObject([
-        { widthCm, heightCm, recommendedRange: `${widthCm} × ${heightCm} cm` },
-        { id: "infant-chest-logo", widthCm: 8, heightCm: 8 },
-      ]);
-    }
-    expect(getPrintGuideDimensionBounds({ widthCm: 8, adjustmentRangeCm: null }, "width"))
-      .toEqual({ min: 0.1, max: undefined });
+  it("normalizes legacy project dimensions into exact canonical millimeters", () => {
+    const normalized = normalizePrintGuideSettingsToMillimeters({
+      "tee-classic:front": {
+        unit: "in",
+        measurementUnit: "in",
+        selectedGuideId: "front-full",
+        guideDimensions: {
+          legacyInches: { width: 12, height: 14 },
+          legacyCentimeters: { widthCm: 30.48, heightCm: 35.56 },
+          alreadyMetric: { widthMm: 304.8, heightMm: 355.6 },
+        },
+        surfaceMeasurements: {
+          circumferenceIn: 9.33,
+          printableHeightCm: 10.16,
+          excludedZones: "Asa y borde",
+        },
+      },
+    });
+    expect(normalized["tee-classic:front"]).toMatchObject({
+      measurementUnit: "cm", selectedGuideId: "front-full",
+    });
+    expect(normalized["tee-classic:front"].unit).toBeUndefined();
+    expect(normalized["tee-classic:front"].guideDimensions).toEqual({
+      legacyInches: { widthMm: 304.8, heightMm: 355.6 },
+      legacyCentimeters: { widthMm: 304.8, heightMm: 355.6 },
+      alreadyMetric: { widthMm: 304.8, heightMm: 355.6 },
+    });
+    expect(normalized["tee-classic:front"].surfaceMeasurements).toEqual({
+      circumferenceMm: 236.982,
+      printableHeightMm: 101.6,
+      excludedZones: "Asa y borde",
+    });
   });
 
-  it("defines four cap placements and refuses to project them onto a non-cap catalog item", () => {
-    expect(CAP_PRINT_ZONES.map(({ widthCm, heightCm }) => [widthCm, heightCm]))
-      .toEqual([[10, 5], [12, 6], [6, 4], [5, 5]]);
-    const adultShirt = { id: "tee-classic", category: "textil" };
-    const actualFront = { id: "front", label: "Frente", widthMm: 300, heightMm: 400 };
-    expect(getPrintGuidesForSurface(adultShirt, actualFront).map(({ id }) => id))
-      .not.toContain("cap-standard");
-    expect(getPrintGuidesForSurface({ id: "cap-standard", name: "Gorra", category: "accesorios" }, { id: "front", label: "Frente" }))
-      .toEqual([]);
+  it("formats metric values to hundredths without discarding fractional millimeters", () => {
+    expect(formatLength(101.6, "mm")).toBe("101.6");
+    expect(formatLength(101.6, "cm")).toBe("10.16");
+    expect(formatLength(44.45, "cm")).toBe("4.445");
+    expect(formatLength(236.982, "cm")).toBe("23.6982");
+    expect(millimetersToCanvasPixels(304.8, 304.8, 450)).toBe(450);
   });
 
-  it("converts cm to mm and maps physical dimensions to existing canvas pixels", () => {
-    expect(centimetersToMillimeters(30)).toBe(300);
-    expect(millimetersToCentimeters(350)).toBe(35);
-    expect(millimetersToCanvasPixels(300, 300, 450)).toBe(450);
-    expect(millimetersToCanvasPixels(350, 400, 500)).toBe(437.5);
-  });
-
-  it("allows guide adjustment within approximately two centimeters", () => {
-    const guide = PRINT_GUIDE_PROFILES.shirt.zones[0];
-    expect(getPrintGuideDimensionBounds(guide, "width")).toEqual({ min: 28, max: 32 });
-    expect(clampPrintGuideDimension(40, guide, "width")).toBe(32);
-    expect(clampPrintGuideDimension(34.6, guide, "height")).toBe(34.6);
-  });
-
-  it("centers a guide for visual reference without inventing garment placement offsets", () => {
+  it("uses source recommendation dimensions for the visual guide rectangle", () => {
     const rect = getPrintGuideRect(
       PRINT_GUIDE_PROFILES.shirt.zones[0],
-      { widthCm: 30, heightCm: 35 },
+      { widthMm: 304.8, heightMm: 355.6 },
       { widthMm: 300, heightMm: 400 },
       { width: 450, height: 500 },
     );
-    expect(rect).toEqual({ x: 0, y: 31.25, width: 450, height: 437.5, exceedsSurface: false });
+    expect(rect).toMatchObject({ width: 457.2, height: 444.5, exceedsSurface: true });
   });
 });

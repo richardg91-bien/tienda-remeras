@@ -1,5 +1,15 @@
 # Resultados de la prueba aislada
 
+## Órdenes, cuenta, avatares y pagos simulados (2026-12-01)
+
+La implementación local de las funciones listadas pasó en Wrangler/workerd, D1 local y R2 local. No se usaron bindings remotos ni servicios externos. `npm run test:local` aplicó `0004_orders_payments_preferences.sql`, creó solo identidades y pedidos sintéticos, probó creación/listado/detalle/cancelación de órdenes, perfiles/preferencias/cambio de contraseña, carga/reemplazo/lectura/borrado de avatar, y los estados aprobado, rechazado y cancelado del checkout simulado. Verificó precios/talles/cantidades inválidos, rechazo de archivos MIME/firma/tamaño incorrectos, propiedad entre dos usuarios y persistencia después de reiniciar workerd. El script terminó con limpieza confirmada de usuarios, órdenes de invitado, filas relacionadas y objetos R2.
+
+Resultados adicionales: `npm run test:unit` — 6/6 aprobados; `npm run build` — bundle Wrangler `--dry-run` aprobado (92.64 KiB, gzip 19.75 KiB); ESLint en archivos JavaScript/MJS modificados — aprobado; `node --check` en Worker y scripts de prueba/limpieza — aprobado. El primer intento dentro del sandbox no pudo arrancar Wrangler por permisos de lectura del entrypoint; la ejecución local autorizada fuera del sandbox pasó. No se hizo deploy, commit ni push.
+
+Alcance pendiente: no se implementó eliminación de cuenta; no hay integración real ni webhook de pagos; no hubo entorno Cloudflare remoto ni pasarela para probar. La simulación está activada solo en `wrangler.jsonc` local y desactivada por omisión en el ejemplo de producción. La migración 0004 y el catálogo de venta todavía requieren revisión antes de cualquier aplicación remota.
+
+## Historial previo
+
 Fecha: 2026-11-26. Ejecución con Wrangler 4.168.0 mediante `wrangler dev --local`; Cloudflare documenta que este modo ejecuta el proceso local `workerd`, el mismo runtime abierto que también utiliza Workers hospedado. No se usó `--remote`, no hubo despliegue, cuenta Cloudflare, binding remoto ni llamada a Supabase, Mercado Pago, Cloudinary o PostgreSQL.
 
 ## Flujos observados
@@ -75,6 +85,35 @@ La documentación indica que Hyperdrive en Free permite 100.000 sentencias por d
 | Errores del backend principal, Axios, `dotenv`, arranque | Dependencias/configuración identificadas | No se ejecutaron como aplicación completa | No | Requieren adaptación a bindings/env y pruebas específicas. |
 
 No hubo operaciones externas reales con Cloudflare, Railway, Neon, Supabase, Mercado Pago ni Cloudinary. Tampoco se modificaron los archivos principales de backend o frontend.
+
+## Ampliación posterior del prototipo — 2026-12-01
+
+Se agregó la migración D1 `0002_catalog_and_designs.sql`, el endpoint de lectura individual de modelos y rutas de lectura/edición del perfil y cambio de contraseña. Se amplió `test-local.mjs` para cubrir perfil y rotación de contraseña. También se agregó `API_CONTRACT.md` y un ejemplo de configuración Cloudflare con placeholders y sin secretos.
+
+### Resultados de verificación de esta ampliación
+
+- `node --check src/index.mjs`, `node --check test-local.mjs` y `node --check test-persistence-after-restart.mjs`: pasaron.
+- Wrangler 4.168.0 aplicó `0002_catalog_and_designs.sql` a la D1 local (`--local`, estado `.wrangler/phase1c-state`): 10 comandos ejecutados correctamente.
+- Consulta posterior en la misma D1 local: seis modelos; tablas `product_variants`, `design_assets`, `community_designs`, `users` y `design_projects` consultables. No se crearon variantes, assets ni diseños de ejemplo. D1 ya contenía una fila de usuario en el estado local persistido; no se atribuye a una importación nueva ni se borró.
+- `npm run test:local`: **no completó**. La migración se aplicó, pero Wrangler/esbuild no pudo iniciar `workerd`; informó `Cannot read directory "../../../..": Access is denied` al resolver el entrypoint desde este workspace. Por eso no se obtuvo en esta ejecución una nueva comprobación de rutas HTTP, aislamiento, R2 o persistencia tras reinicio.
+- No se hizo ninguna llamada `--remote`, no se creó recurso Cloudflare, no se importaron datos de usuarios, no se desplegó y no se tocó producción.
+
+La prueba local previa descrita en las secciones anteriores es evidencia histórica del prototipo del checkpoint; no demuestra las rutas añadidas el 2026-12-01 ni el estado de Cloudflare remoto.
+
+## Implementación de Assets/Designs — 2026-12-01
+
+Se agregaron las rutas de catálogo `/api/assets` y comunidad `/api/designs` sobre las tablas existentes. Los archivos se guardan en el binding R2 privado; D1 guarda metadata, permisos, moderación y keys. Las cargas de asset son privadas por defecto; publicación de assets y aprobación de diseños requieren un usuario admin. El frontend sin token recibe únicamente filas públicas y URLs firmadas de cinco minutos.
+
+La nueva migración aditiva `0003_assets_designs_api.sql` agrega los campos de formato/dimensiones/hash que faltaban en assets, y metadata/tags/categoría/estado de moderación a diseños. No importa datos ni imágenes. Se ampliaron los scripts de integración para probar CRUD, URLs firmadas, rechazo de archivos inválidos, asociación de proyecto, aislamiento por dueño, reinicio y limpieza. `test:unit` cubre claves R2, Base64 y límites de tags.
+
+### Resultados observados en esta sesión
+
+- `npm run test:unit`: pasó, 3/3 casos.
+- `node --check` en Worker, helpers y scripts de prueba: pasó.
+- ESLint CLI acotado a los `.mjs` modificados (`no-unused-vars`, `no-undef`): pasó.
+- `npm run build -- --outDir=cloudflare-worker-prototype/.wrangler/frontend-build`: terminó con exit code 0 y compiló 1.030 módulos; Vite mostró el aviso de chunk Three.js de 977 kB. npm no pasó la opción al CLI y el build escribió en el `dist/` predeterminado.
+- `npm run test:local`: **no llegó a ejecutar requests**. Aplicó `0003` a la D1 local (13 comandos, éxito), luego Wrangler/esbuild falló al iniciar el Worker con `Cannot read directory "../../../..": Access is denied`. El intento `--no-bundle` tampoco inició: workerd indicó que no encontró `file:///bundle/assets-designs-utils.mjs`. Por lo tanto, los nuevos handlers, las operaciones R2 y la prueba de reinicio **no están verificados en runtime en esta sesión**.
+- No se crearon recursos remotos, no se desplegó y no se usó Supabase/Railway. El test harness no alcanzó a crear identidades ni archivos sintéticos en estos intentos; no quedaron fixtures de esta sesión para limpiar.
 
 ### Costos y cuotas consultados
 

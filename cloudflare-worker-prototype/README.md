@@ -18,7 +18,7 @@ Prerequisites: Node and Wrangler dependencies already installed in this director
 npm run test:local
 ```
 
-This applies the D1 migration locally, starts the Worker against local D1/R2 bindings, creates two synthetic accounts, tests project and image operations, stops and restarts Wrangler using the same state directory, verifies persistence and user isolation, and cleans up its generated test records. It never uses `--remote`.
+This applies local D1 migrations, starts the Worker against local D1/R2 bindings, creates synthetic accounts, tests profile/preferences, orders, simulated payments, avatars, projects/assets/designs, restarts Wrangler, verifies persistence and user isolation, and cleans generated records and R2 objects. It never uses `--remote`. `npm run test:unit` runs isolated validation tests; `npm run build` runs Wrangler's local dry-run bundle only.
 
 For a persistent local API server instead:
 
@@ -34,9 +34,9 @@ $env:VITE_BACKEND_URL = "http://127.0.0.1:8787"
 npm run dev -- --host 127.0.0.1
 ```
 
-Register a synthetic account in the local app. The designer endpoints remain `/api/products/models`, `/api/projects`, and `/api/private-assets`; the access JWT format remains a bearer token and refresh remains an HTTP-only cookie. The Worker implements auth, projects, the adult tee model and private assets only. User profile, shared gallery, community designs and payment routes remain on their existing backend and are outside this phase.
+Register a synthetic account in the local app. The designer endpoints remain `/api/products/models`, `/api/projects`, and `/api/private-assets`; the access JWT format remains a bearer token and refresh remains an HTTP-only cookie. This Worker supports auth, profile editing and password changes, private avatars, owner-scoped orders, simulated payments, product model reads, projects, private project images, the R2 asset catalog and community designs. Account deletion remains unported.
 
-The designer's `AssetLibrary` uses `/api/assets` only with the legacy shared-asset API. When `/health` identifies this local Worker (`persistence: d1+r2`), the library switches to the existing authenticated `GET /api/private-assets?projectId=...` route and loads images through signed private URLs. The Worker has no shared public asset catalog; the private route is not duplicated to imitate one.
+The designer's `AssetLibrary` detects this Worker at `/health` and loads the current project's private files from authenticated `GET /api/private-assets?projectId=...`. The gallery uses `/api/assets` for the approved public catalog. Both flows return temporary signed Worker URLs backed by the private R2 binding; there is no public R2 access.
 
 ## Contract mapping
 
@@ -48,21 +48,24 @@ The designer's `AssetLibrary` uses `/api/assets` only with the legacy shared-ass
 | `POST /api/private-assets` | Multipart image upload to `<userId>/<projectId>/<uuid>.<extension>` in private local R2. Max 8 MB; PNG, JPEG, WebP and SVG are accepted with content-type/signature checks. |
 | `GET /api/private-assets?projectId=...` | Lists private objects only in the current user's project folder. |
 | `GET /api/private-assets/file?path=...` | Authenticated request returns a five-minute HMAC-signed Worker URL. The URL streams the private R2 object without exposing the bucket. |
-| `GET /api/products/models` | D1 model seed for `tee-classic`, including front/back dimensions and production template. |
+| `GET /api/products/models` | D1 model seeds from the existing repository catalog, including print surfaces and production templates. |
+| `GET /api/assets`, `GET /api/assets/categories` | Public catalog metadata with temporary signed image URLs; authenticated `scope=mine` lists the current user's private assets. |
+| `POST/GET/PUT/DELETE /api/assets` | Asset upload and owner-scoped management; image binaries are private R2 objects and metadata is stored in D1. Public visibility requires admin. |
+| `GET/POST/PUT/DELETE /api/designs`, `/api/designs/mine`, `/api/designs/:id/like` | Community design CRUD and lists; only admin-approved public designs appear in the gallery, with previews stored in R2. |
 
 Project canvas JSON rejects embedded `data:image/...` payloads so image bytes are not placed in D1. Private object paths must match both authenticated owner and project. Project saves verify each referenced R2 object exists. Updating a project removes its no-longer-referenced objects after the D1 update; delete cleanup is best-effort and logs only an error code.
 
 ## Authentication and security notes
 
 - Passwords use Web Crypto PBKDF2-HMAC-SHA-256 with 600,000 iterations and per-user random salts. This is a new local Worker identity store; existing Supabase users/password hashes are not migrated.
-- Access and refresh JWTs use distinct secrets. Refresh tokens are stored only as SHA-256 hashes in D1 and rotate on refresh. Logout revokes the stored refresh hash; access JWTs remain valid until their 15-minute expiry.
+- Access and refresh JWTs use distinct secrets. Refresh tokens are stored only as SHA-256 hashes in D1 and rotate on refresh. Logout and password change increment `auth_version`, revoking existing access and refresh JWTs immediately. Migration `0005_auth_session_revocation.sql` introduces this version; existing sessions must sign in again after it is applied.
 - Auth attempts are limited per client IP using a D1 window counter. Local tests use a higher cap to keep repeatable runs practical; the Worker default is 10 attempts per 15 minutes.
 - CORS accepts only configured local Vite origins with credentials. Signed R2 URLs expire after five minutes and are also owner/project path scoped when issued.
 - No code is claimed to be invulnerable. Password CPU cost and account-level Worker limits still require a separately authorized hosted measurement before choosing a Cloudflare plan.
 
 ## Migration and resources
 
-- D1 migration: `migrations/0001_mvp.sql` creates the local users, product model, projects and auth rate-limit schema. It seeds only the existing adult `tee-classic` model.
+- D1 migrations: `0001_mvp.sql` creates users, projects, auth rate limits and the tee model. `0002_catalog_and_designs.sql` adds product variants, asset metadata, community design records and five known product models. `0003_assets_designs_api.sql` adds response-compatible image metadata and moderation state. `0004_orders_payments_preferences.sql` additively adds user preferences, the current store price/size catalog, orders, simulated payments and status histories. `0005_auth_session_revocation.sql` adds the per-user session version used to revoke access JWTs immediately. No users, orders, payment records or images are imported.
 - R2 local bucket binding: `PRIVATE_ASSETS` in `wrangler.jsonc`. No remote bucket was created.
 - No duplicate database/table is used to work around an API failure; project state and user state are in D1, private image bytes are in R2.
 
@@ -75,4 +78,23 @@ Project canvas JSON rejects embedded `data:image/...` payloads so image bytes ar
 5. Run hosted security, CPU, storage, backup/retention and concurrency checks in a non-production environment before any production cutover.
 6. Plan user migration separately. Existing Supabase identity rows and bcrypt hashes are not compatible with this new D1 auth store without an approved migration strategy.
 
-No remote resource creation, migration, deployment or production change is part of this phase.
+No remote resource creation, data import, migration, deployment or production change has been performed. See `API_CONTRACT.md` for implemented routes and remaining gaps; the Worker is not yet a drop-in replacement for every frontend/backend route.
+
+## Configurar un entorno Cloudflare no productivo
+
+These commands are instructions only; they have not been run. Use a dedicated test account/database/bucket and a non-production frontend origin.
+
+1. Create a D1 database and a **private** R2 bucket. Copy `wrangler.production.example.jsonc` to `wrangler.production.jsonc`; replace the database name/UUID, bucket name and exact frontend origin. Keep the filled config out of Git.
+2. Set four independent random secrets (at least 32 random bytes) through Wrangler. Never put them in JSON, `vars` or frontend env:
+
+   ```powershell
+   npx wrangler secret put JWT_SECRET --config wrangler.production.jsonc
+   npx wrangler secret put JWT_REFRESH_SECRET --config wrangler.production.jsonc
+   npx wrangler secret put ASSET_URL_SECRET --config wrangler.production.jsonc
+   npx wrangler secret put RATE_LIMIT_SECRET --config wrangler.production.jsonc
+   ```
+
+3. Review the SQL and apply only to the dedicated test database: `npx wrangler d1 migrations apply REEMPLAZAR-POR-D1-DE-PRUEBA --remote --config wrangler.production.jsonc`.
+4. The example config sets `workers_dev: false`. Add an explicit test route or enable `workers_dev` only in the private test config. Point `VITE_BACKEND_URL` to the test Worker, then run synthetic end-to-end tests, including R2 readback, isolation and persistence after an update/deploy.
+5. Deploy the test Worker only after checking account, D1 ID, R2 bucket, origin, secrets and route coverage: `npx wrangler deploy --config wrangler.production.jsonc`.
+6. Do not switch production traffic until missing routes, legacy user import, backups/restore, quotas and rollback have a reviewed plan. No production cutover is authorized by this repository task.

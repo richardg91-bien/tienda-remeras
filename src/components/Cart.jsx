@@ -1,9 +1,9 @@
 import { motion, AnimatePresence, useDragControls } from "framer-motion";
 import { useCart } from "../context/CartContext";
 import { formatPrice } from "../data/products";
+import { apiUrl } from "../lib/apiBase.js";
 
 const WHATSAPP_PHONE = import.meta.env.VITE_WHATSAPP_PHONE || "5491122334455";
-const BACKEND_URL    = import.meta.env.VITE_BACKEND_URL    || "http://localhost:3000";
 
 // ── Contenido del carrito (componente estático) ──────
 function CartContent({
@@ -171,7 +171,7 @@ export default function Cart() {
   const checkoutMP = async () => {
     if (items.length === 0) return;
     try {
-      const res = await fetch(`${BACKEND_URL}/api/payments/create_preference`, {
+      const res = await fetch(apiUrl("/api/payments/create_preference"), {
         method:  "POST",
         headers: { "Content-Type": "application/json" },
         body:    JSON.stringify({

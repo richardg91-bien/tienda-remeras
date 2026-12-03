@@ -1,3 +1,5 @@
+import { IMAGE_TRANSFORM_PROPERTIES } from "./imageTransformUtils.js";
+
 const STORAGE_KEYS = {
   FRONT_CANVAS: "neon-stitch-designer-front",
   BACK_CANVAS:  "neon-stitch-designer-back",
@@ -11,7 +13,7 @@ const canvasStorageManager = {
     if (!canvas) return;
     try {
       const key     = view === "front" ? STORAGE_KEYS.FRONT_CANVAS : STORAGE_KEYS.BACK_CANVAS;
-      const objects = canvas.getObjects().map((obj) => obj.toJSON());
+      const objects = canvas.getObjects().map((obj) => obj.toJSON(IMAGE_TRANSFORM_PROPERTIES));
       localStorage.setItem(key, JSON.stringify(objects));
     } catch (error) {
       console.error("Error saving canvas:", error);

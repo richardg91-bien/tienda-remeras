@@ -56,15 +56,44 @@ assert.equal(updated.canvas.products["tee-classic"].surfaces.front.objects.at(-1
 const reread = (await expectJson(await auth(`/api/projects/${manifest.projectId}`), 200)).project;
 assert.equal(reread.name, updated.name);
 
+const persistedAsset = (await expectJson(await auth(`/api/assets/${manifest.catalogAssetId}`), 200)).asset;
+assert.equal(persistedAsset.name, "Asset actualizado");
+const persistedAssetBytes = await fetch(persistedAsset.url);
+assert.equal(persistedAssetBytes.status, 200);
+assert.ok((await persistedAssetBytes.arrayBuffer()).byteLength > 8);
+const persistedDesign = (await expectJson(await auth(`/api/designs/${manifest.designId}`), 200)).design;
+assert.equal(persistedDesign.title, "Diseño actualizado");
+const persistedDesignBytes = await fetch(persistedDesign.image_url);
+assert.equal(persistedDesignBytes.status, 200);
+assert.ok((await persistedDesignBytes.arrayBuffer()).byteLength > 8);
+const persistedOrders = (await expectJson(await auth("/api/users/orders"),200)).orders;
+assert.ok(persistedOrders.some((entry)=>entry.id===manifest.orderId && entry.status==="paid"));
+const persistedPayment=(await expectJson(await auth(`/api/payments/${manifest.paymentId}`),200)).payment;
+assert.equal(persistedPayment.status,"approved");
+const persistedAvatar=(await expectJson(await auth("/api/users/avatar"),200)).avatar_url;
+assert.ok(persistedAvatar);
+assert.equal((await fetch(persistedAvatar)).status,200);
+
 const foreignToken = (await expectJson(await fetch(`${base}/api/auth/login`, {
   method: "POST", headers: { "content-type": "application/json" },
   body: JSON.stringify({ email: manifest.other.email, password: manifest.other.password }),
 }), 200)).accessToken;
 assert.equal((await fetch(`${base}/api/projects/${manifest.projectId}`, { headers: { authorization: `Bearer ${foreignToken}` } })).status, 404);
+assert.equal((await fetch(`${base}/api/assets/${manifest.catalogAssetId}`, { headers: { authorization: `Bearer ${foreignToken}` } })).status, 404);
+assert.equal((await fetch(`${base}/api/designs/${manifest.designId}`, { headers: { authorization: `Bearer ${foreignToken}` } })).status, 404);
+assert.equal((await fetch(`${base}/api/orders/${manifest.orderId}`, { headers: { authorization: `Bearer ${foreignToken}` } })).status, 404);
+assert.equal((await fetch(`${base}/api/payments/${manifest.paymentId}`, { headers: { authorization: `Bearer ${foreignToken}` } })).status, 404);
 
 assert.equal((await auth(`/api/projects/${manifest.projectId}`, { method: "DELETE" })).status, 200);
 assert.equal((await fetch(renewed.url)).status, 404, "project deletion should remove its private R2 object");
 
-console.log("restart verification: D1 project/user and R2 image survived a Wrangler workerd restart; login, open, continue editing and re-save passed");
-console.log("post-restart foreign-user isolation and project/R2 cleanup passed");
+assert.equal((await auth(`/api/designs/${manifest.designId}`, { method: "DELETE" })).status, 200);
+assert.equal((await fetch(persistedDesign.image_url)).status, 404, "design deletion should remove its private R2 image");
+assert.equal((await auth(`/api/assets/${manifest.catalogAssetId}`, { method: "DELETE" })).status, 200);
+assert.equal((await fetch(persistedAsset.url)).status, 404, "asset deletion should remove its private R2 image");
+assert.equal((await auth("/api/users/avatar",{method:"DELETE"})).status,200);
+assert.equal((await fetch(persistedAvatar)).status,404,"avatar deletion should remove its private R2 image");
+
+console.log("restart verification: D1 project/asset/design/order/payment/profile and private R2 images survived a Wrangler workerd restart");
+console.log("post-restart foreign-user isolation and project/asset/design/avatar cleanup passed");
 console.log(`test user IDs: ${manifest.owner.id}, ${manifest.other.id}`);

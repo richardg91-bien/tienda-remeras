@@ -16,26 +16,103 @@ import {
 } from "../designer/store/designerSlice.js";
 import { CanvasProvider, useCanvas } from "../designer/hooks/useCanvas.jsx";
 import { useCanvasTextureSync }      from "../designer/hooks/useCanvasTextureSync.jsx";
+import { usePatternTextureSync }     from "../designer/hooks/usePatternTextureSync.jsx";
 import { TshirtModel }               from "../designer/components/TshirtModel.jsx";
 import UniversalProductModel         from "../designer/components/UniversalProductModel.jsx";
 import TshirtCanvas                  from "../designer/components/TshirtCanvas.jsx";
+import PatternEditor                 from "../designer/components/PatternEditor.jsx";
 import DesignTools                   from "../designer/components/DesignTools.jsx";
 import SizeSelectorModal             from "../designer/components/SizeSelectorModal.jsx";
 import { TSHIRT_TYPES }              from "../designer/constants/designConstants.js";
+import { TSHIRT_PATTERN }             from "../designer/constants/garmentPatterns.js";
 import { listProductModels } from "../designer/utils/designerApi.js";
+import { IMAGE_TRANSFORM_PROPERTIES } from "../designer/utils/imageTransformUtils.js";
 import { getProductSurfaces }         from "../designer/utils/surfaceUtils.js";
 import StudioOnboarding              from "../components/StudioOnboarding.jsx";
+
+const PROVISIONAL_ALUMINUM_MODEL = {
+  id: "aluminum-rect-20x30-provisional",
+  name: "Placa rectangular de aluminio 20 × 30 cm — PROVISIONAL",
+  category: "placas-aluminio",
+  provisional: true,
+  productionEnabled: false,
+  print_surfaces: [{
+    id: "face",
+    label: "Cara frontal · referencia visual 2:3",
+    widthMm: 200,
+    heightMm: 300,
+    physicalDimensionsVerified: false,
+    designAspectRatio: 2 / 3,
+    geometryVerified: false,
+    cornerRadiusVerified: false,
+  }],
+};
+
+// Local mirror of the already-declared plate-standard surface in the catalog
+// migration. Its seeded diameter is kept as unverified reference data only.
+const PROVISIONAL_PLATE_FALLBACK = {
+  id: "plate-standard",
+  name: "Plato estándar — PROVISIONAL",
+  category: "sublimacion",
+  uiCategory: "platos",
+  provisional: true,
+  productionEnabled: false,
+  provisionalProductKind: "plate",
+  print_surfaces: [{
+    id: "top",
+    label: "Cara superior · referencia visual",
+    diameterMm: 180,
+    designAspectRatio: 1,
+    physicalDimensionsVerified: false,
+    geometryVerified: false,
+  }],
+};
 
 const FALLBACK_PRODUCT_MODELS = [{
   id: "tee-classic",
   name: "Remera clásica",
   category: "textil",
   print_surfaces: [
-    { id: "front", label: "Frente", widthMm: 300, heightMm: 400 },
-    { id: "back", label: "Espalda", widthMm: 300, heightMm: 400 },
+    { id: "front", label: "Frente" },
+    { id: "back", label: "Espalda" },
   ],
-  production_template: { resolutionDpi: 300 },
-}];
+}, PROVISIONAL_ALUMINUM_MODEL, PROVISIONAL_PLATE_FALLBACK];
+
+function withProvisionalAluminumModel(models) {
+  return [
+    ...models.filter((model) => model.id !== PROVISIONAL_ALUMINUM_MODEL.id),
+    PROVISIONAL_ALUMINUM_MODEL,
+  ];
+}
+
+function markProvisionalPlateModel(model) {
+  const surfaces = getProductSurfaces(model);
+  if (!surfaces.length) return model;
+  return {
+    ...model,
+    name: /provisional/i.test(model.name || "") ? model.name : `${model.name || model.id} — PROVISIONAL`,
+    provisional: true,
+    productionEnabled: false,
+    provisionalProductKind: "plate",
+    uiCategory: "platos",
+    print_surfaces: surfaces.map((surface) => ({
+      ...surface,
+      physicalDimensionsVerified: false,
+      geometryVerified: false,
+      ...(surface.diameterMm ? { designAspectRatio: 1 } : {}),
+    })),
+  };
+}
+
+function withProvisionalCatalogModels(models) {
+  return withProvisionalAluminumModel(models).map((model) => {
+    const identity = `${model.id || ""} ${model.name || ""}`.toLowerCase();
+    if (model.id === "plate-standard" || /\bplato\b|\bplate\b/.test(identity)) {
+      return markProvisionalPlateModel(model);
+    }
+    return model;
+  });
+}
 
 function getProductColorOptions(model) {
   return (Array.isArray(model?.variant_schema?.colors)
@@ -48,21 +125,51 @@ function getProductColorOptions(model) {
   }).filter(Boolean);
 }
 
-function ProductPreview({ model, tshirtColor, frontTexture, backTexture, selectedTexture, onViewChange }) {
+function getProductModelGroups(models) {
+  const groups = new Map();
+  models.forEach((model) => {
+    const category = model.uiCategory || model.category || "otros";
+    groups.set(category, [...(groups.get(category) || []), model]);
+  });
+  const categoryLabels = {
+    textil: "Prendas",
+    sublimacion: "Sublimables",
+    accesorios: "Accesorios",
+    "placas-aluminio": "Placas de aluminio",
+    platos: "Platos para sublimación",
+  };
+  return [...groups].map(([category, groupedModels]) => ({
+    label: categoryLabels[category] || category,
+    models: groupedModels,
+  }));
+}
+
+function ProductPreview({
+  model,
+  tshirtColor,
+  frontTexture,
+  backTexture,
+  selectedTexture,
+  pieceTextures,
+  fabricFinish,
+  onViewChange,
+}) {
   const isTshirt = model?.id === "tee-classic";
 
   return (
-    <Canvas camera={{ position: [0, 0.25, isTshirt ? 5 : 4.2], fov: isTshirt ? 45 : 48 }}>
+    <Canvas camera={{ position: [0, 0.25, isTshirt ? 8 : 4.2], fov: isTshirt ? 45 : 48 }}>
       <ambientLight intensity={0.75} />
       <directionalLight position={[5, 5, 5]} intensity={1.1} />
       <directionalLight position={[-5, 2, -3]} intensity={0.45} color="#fff4e6" />
-      <OrbitControls enableZoom minDistance={2.2} maxDistance={8} />
+      <OrbitControls enableZoom minDistance={2.2} maxDistance={12} />
       <Suspense fallback={null}>
         {isTshirt ? (
           <TshirtModel
             tshirtColor={tshirtColor}
             designTexture={frontTexture}
             designTextureBack={backTexture}
+            pieceTextures={pieceTextures}
+            fabricFinish={fabricFinish}
             onViewChange={onViewChange}
           />
         ) : (
@@ -79,22 +186,30 @@ function ProductPreview({ model, tshirtColor, frontTexture, backTexture, selecte
 
 function ViewModeToggle({ value, onChange }) {
   return (
-    <div role="group" aria-label="Modo de vista" className="flex items-center gap-1 rounded-xl border border-[#e2e4ed] bg-white p-1">
+    <div role="group" aria-label="Modo de vista: Sewing Pattern, Split y 3D" className="flex items-center gap-1 rounded-xl border border-[#e2e4ed] bg-white p-1">
       <button
         type="button"
-        aria-pressed={value === "combined"}
-        onClick={() => onChange("combined")}
-        className={`rounded-lg px-2.5 py-1.5 text-[11px] font-bold ${value === "combined" ? "bg-[#d9d4f2] text-gray-900" : "text-gray-600 hover:bg-violet-50"}`}
+        aria-pressed={value === "pattern"}
+        onClick={() => onChange("pattern")}
+        className={`rounded-lg px-2.5 py-1.5 text-[11px] font-bold ${value === "pattern" ? "bg-[#e8f4d0] text-gray-900" : "text-gray-600 hover:bg-lime-50"}`}
       >
-        3D + 2D
+        Sewing Pattern
       </button>
       <button
         type="button"
-        aria-pressed={value === "flat"}
-        onClick={() => onChange("flat")}
-        className={`rounded-lg px-2.5 py-1.5 text-[11px] font-bold ${value === "flat" ? "bg-[#d9d4f2] text-gray-900" : "text-gray-600 hover:bg-violet-50"}`}
+        aria-pressed={value === "split"}
+        onClick={() => onChange("split")}
+        className={`rounded-lg px-2.5 py-1.5 text-[11px] font-bold ${value === "split" ? "bg-[#e8f4d0] text-gray-900" : "text-gray-600 hover:bg-lime-50"}`}
       >
-        Plano 2D
+        Split
+      </button>
+      <button
+        type="button"
+        aria-pressed={value === "3d"}
+        onClick={() => onChange("3d")}
+        className={`rounded-lg px-2.5 py-1.5 text-[11px] font-bold ${value === "3d" ? "bg-[#e8f4d0] text-gray-900" : "text-gray-600 hover:bg-lime-50"}`}
+      >
+        3D
       </button>
     </div>
   );
@@ -129,9 +244,28 @@ function DesignerContent() {
   const selectedSurfaceId = useSelector((s) => s.designer.selectedSurfaceId);
   const { frontCanvas, backCanvas, setSelectedObject } = useCanvas();
   const [productModels, setProductModels] = useState(FALLBACK_PRODUCT_MODELS);
+  const [usingFallbackModels, setUsingFallbackModels] = useState(true);
   const [modelsError, setModelsError] = useState("");
   const [sourceDesign, setSourceDesign] = useState(null);
   const [canvasGeneration, setCanvasGeneration] = useState(0);
+  const [selectedPatternPieceId, setSelectedPatternPieceId] = useState("front");
+  const [patternUnit, setPatternUnit] = useState("cm");
+  const [patternZoom, setPatternZoom] = useState(1);
+  const [fabricFinish, setFabricFinish] = useState("cotton");
+  const [patternCanvases, setPatternCanvases] = useState({});
+  const [printGuideSettings, setPrintGuideSettings] = useState({});
+  const [editorLayer, setEditorLayer] = useState("pattern");
+  const [viewMode, setViewMode] = useState("split");
+  const handlePatternCanvasReady = useCallback((pieceId, canvas) => {
+    setPatternCanvases((current) => {
+      if (canvas && current[pieceId] === canvas) return current;
+      if (!canvas && !current[pieceId]) return current;
+      const next = { ...current };
+      if (canvas) next[pieceId] = canvas;
+      else delete next[pieceId];
+      return next;
+    });
+  }, []);
   const requestedProductRef = searchParams.get("productRef");
   const requestedCatalogProductId = searchParams.get("catalogProductId");
   const requestedSize = searchParams.get("size");
@@ -156,35 +290,61 @@ function DesignerContent() {
       .then((models) => {
         if (!active) return;
         if (!models.length) throw new Error("La API no devolvió modelos activos.");
-        setProductModels(models);
+        const availableModels = withProvisionalCatalogModels(models);
+        setProductModels(availableModels);
+        setUsingFallbackModels(false);
         setModelsError("");
         const requestedModel = requestedProductRef
-          ? models.find((model) => model.id === requestedProductRef)
+          ? availableModels.find((model) => model.id === requestedProductRef)
           : null;
         if (requestedModel) {
           const requestedSurfaces = getProductSurfaces(requestedModel);
           dispatch(setSelectedProductRef(requestedModel.id));
           dispatch(setSelectedSurfaceId(requestedSurfaces[0]?.id || ""));
           dispatch(setSelectedView("front"));
+          setEditorLayer(requestedModel.id === "tee-classic" ? "pattern" : "surfaces");
         }
       })
       .catch((error) => {
-        if (active) setModelsError(`No se pudieron cargar los modelos del catálogo: ${error.message}`);
+        if (active) {
+          setUsingFallbackModels(true);
+          setModelsError(`No se pudieron cargar los modelos del catálogo: ${error.message}`);
+        }
       });
     return () => { active = false; };
   }, [dispatch, requestedProductRef]);
 
   const productModel = productModels.find((model) => model.id === selectedProductRef) || productModels[0];
+  const productModelGroups = getProductModelGroups(productModels);
   const surfaces = getProductSurfaces(productModel);
   const selectedSurface = surfaces.find((surface) => surface.id === selectedSurfaceId) || surfaces[0];
   const surfaceIndex = Math.max(0, surfaces.indexOf(selectedSurface));
   const isTshirt = productModel?.id === "tee-classic";
   const { designTextureFront, designTextureBack, manualTriggerSync } =
     useCanvasTextureSync({ frontCanvas, backCanvas });
+  const { pieceTextures, manualSyncPiece, textureErrors } = usePatternTextureSync(patternCanvases);
   const selectedTexture = surfaceIndex === 1 ? designTextureBack : designTextureFront;
   const colorOptions = getProductColorOptions(productModel);
+  const isPatternMode = viewMode === "pattern";
+  const isSplitMode = viewMode === "split";
+  const show3D = isSplitMode || viewMode === "3d";
+  const show2D = isSplitMode || isPatternMode;
+  const hasPatternPending = productModel?.category === "textil" && !isTshirt;
+  const showBothLegacySurfaces = isDesktop && show2D && isTshirt && editorLayer === "surfaces";
+  const activeEditorCanvas = isTshirt && editorLayer === "pattern"
+    ? patternCanvases[selectedPatternPieceId] || null
+    : undefined;
+  const activeEditorCanvasKey = isTshirt && editorLayer === "pattern"
+    ? selectedPatternPieceId
+    : undefined;
 
-  const manualSync = (view = selectedView) => manualTriggerSync(view);
+  const manualSync = (view) => {
+    const target = view || (
+      isTshirt && editorLayer === "pattern" ? selectedPatternPieceId : selectedView
+    );
+    if (patternCanvases[target]) return manualSyncPiece(target);
+    return manualTriggerSync(target);
+  };
 
   const handleSurfaceChange = (surface, index) => {
     setSelectedObject(null);
@@ -203,7 +363,7 @@ function DesignerContent() {
     const activeCanvas = selectedView === "front" ? frontCanvas : backCanvas;
     if (activeCanvas) {
       setSourceDesign({
-        json: activeCanvas.toJSON(["assetId", "privateAssetPath"]),
+        json: activeCanvas.toJSON(IMAGE_TRANSFORM_PROPERTIES),
         width: activeCanvas.width,
         height: activeCanvas.height,
       });
@@ -217,26 +377,239 @@ function DesignerContent() {
     dispatch(setSelectedProductRef(productRef));
     dispatch(setSelectedSurfaceId(nextSurface?.id || ""));
     dispatch(setSelectedView("front"));
+    setEditorLayer(productRef === "tee-classic" ? "pattern" : "surfaces");
   };
   const handleProjectLoad = () => {
     setSelectedObject(null);
     setSourceDesign(null);
     setCanvasGeneration((generation) => generation + 1);
   };
+  const handlePrintGuideSettingsChange = useCallback((key, settings) => {
+    setPrintGuideSettings((current) => ({ ...current, [key]: settings }));
+  }, []);
+  const handleGarmentDesignerLoad = (config) => {
+    if (!config || config.patternId !== TSHIRT_PATTERN.id) {
+      setEditorLayer("surfaces");
+      return;
+    }
+    setPatternUnit(["mm", "cm"].includes(config.unit) ? config.unit : "cm");
+    setViewMode(["pattern", "split", "3d"].includes(config.viewMode) ? config.viewMode : "split");
+    setSelectedPatternPieceId(
+      TSHIRT_PATTERN.pieces.some((piece) => piece.id === config.selectedPieceId)
+        ? config.selectedPieceId
+        : "front",
+    );
+    setFabricFinish(config.fabricFinish === "sports" ? "sports" : "cotton");
+    setPatternZoom(
+      Number.isFinite(Number(config.zoom))
+        ? Math.max(0.75, Math.min(1.5, Number(config.zoom)))
+        : 1,
+    );
+    setEditorLayer(config.editorLayer === "surfaces" ? "surfaces" : "pattern");
+  };
   const handleProductColorChange = (color) => dispatch(setTshirtColor(color));
   const [toolsOpen, setToolsOpen] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
-  const [viewMode, setViewMode] = useState("combined");
-  const hasDedicatedFlatTemplate = productModel?.id === "tee-classic";
-  const showBothFlatSurfaces = isDesktop && viewMode === "flat" && hasDedicatedFlatTemplate;
+  const canEditSurfaces = surfaces.length > 0 && surfaces.length <= 2;
 
   // Modal de talle — montado SIEMPRE a nivel de página (fuera de paneles con
   // overflow/transform) para que quede adelante del 3D y nunca quede inaccesible.
   // Tanto el botón flotante mobile como el panel de herramientas disparan "studio:addToCart".
 
   const handleViewChange = (view) => {
+    if (["front", "back", "sleeve-left", "sleeve-right"].includes(view)) {
+      setSelectedObject(null);
+      setSelectedPatternPieceId(view);
+      setEditorLayer("pattern");
+    }
+    if (view === "sleeve-left" || view === "sleeve-right") return;
     const index = view === "back" ? 1 : 0;
+    if (isTshirt) setSelectedPatternPieceId(view === "back" ? "back" : "front");
     if (surfaces[index]) handleSurfaceChange(surfaces[index], index);
+  };
+
+  const garmentDesignerConfig = {
+    unit: patternUnit,
+    viewMode,
+    selectedPieceId: selectedPatternPieceId,
+    fabricFinish,
+    zoom: patternZoom,
+    editorLayer,
+  };
+  const renderLegacySurfaces = () => (
+    <div className={`flex min-h-0 min-w-0 flex-1 flex-col gap-2 overflow-auto p-2 ${
+      showBothLegacySurfaces ? "" : "items-center justify-center"
+    }`}>
+      {surfaces.length === 0 && (
+        <p role="status" className="max-w-sm rounded-xl border border-[#e2e4ed] bg-white p-4 text-center text-sm text-gray-700">
+          Este modelo no informa superficies imprimibles físicas. No se mostrarán guías hasta que el catálogo las defina.
+        </p>
+      )}
+      {hasPatternPending && (
+        <p role="status" className="max-w-sm rounded-xl border border-amber-300 bg-white p-4 text-center text-sm text-gray-700">
+          El patrón por piezas de {productModel.name} está pendiente; aquí se editan únicamente superficies informadas por el catálogo.
+        </p>
+      )}
+      {surfaces.length > 2 && (
+        <p role="status" className="max-w-sm rounded-xl border border-amber-300 bg-white p-4 text-center text-sm text-gray-700">
+          Este modelo informa {surfaces.length} superficies. La edición simultánea de más de dos está pendiente.
+        </p>
+      )}
+      {canEditSurfaces && (
+        <div
+          className={showBothLegacySurfaces
+            ? "grid min-h-0 min-w-0 w-full flex-1 gap-2 overflow-auto"
+            : "flex flex-col items-center"}
+          style={showBothLegacySurfaces ? {
+            gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 360px), 1fr))",
+            gridAutoRows: "minmax(330px, 1fr)",
+          } : undefined}
+        >
+        {surfaces.map((surface, index) => {
+        const visible = showBothLegacySurfaces || selectedSurface?.id === surface.id;
+        const editorVisible = editorLayer === "surfaces" && visible;
+        return (
+          <div
+            key={`${surface.id}-${canvasGeneration}`}
+            className={`surface-canvas-card min-h-0 min-w-0 ${editorVisible ? "flex" : "hidden"} ${
+              showBothLegacySurfaces ? "flat-surface-card w-full flex-col" : "shrink-0"
+            }`}
+            onPointerDownCapture={() => activateSurface(surface, index)}
+          >
+            {(showBothLegacySurfaces || surfaces.length > 1) && (
+              <button
+                type="button"
+                onClick={() => handleSurfaceChange(surface, index)}
+                aria-pressed={selectedSurface?.id === surface.id}
+                className={`flat-surface-heading mb-2 rounded-lg px-3 py-1.5 text-xs font-bold ${
+                  selectedSurface?.id === surface.id ? "bg-[#e8f4d0] text-gray-900" : "bg-white text-gray-600"
+                }`}
+              >
+                {surface.label || surface.id}
+              </button>
+            )}
+            <div className={`glass-panel min-h-0 overflow-hidden border border-white/8 ${
+              showBothLegacySurfaces ? "flex flex-1 items-center justify-center rounded-2xl" : "rounded-3xl"
+            }`}>
+              <TshirtCanvas
+                svgPath={index === 1
+                  ? TSHIRT_TYPES[selectedType]?.backPath || TSHIRT_TYPES["crew-neck"].backPath
+                  : TSHIRT_TYPES[selectedType]?.frontPath || TSHIRT_TYPES["crew-neck"].frontPath}
+                view={index === 1 ? "back" : "front"}
+                model={productModel}
+                surface={surface}
+                initialDesign={sourceDesign}
+                layoutMode={showBothLegacySurfaces ? "flat" : "combined"}
+                onLoadError={reportCanvasError}
+                guideSettings={printGuideSettings}
+                onGuideSettingsChange={handlePrintGuideSettingsChange}
+              />
+            </div>
+          </div>
+        );
+        })}
+        </div>
+      )}
+      {canEditSurfaces && (
+        <p className="text-center text-[10px] text-gray-600">
+          Superficies imprimibles informadas por el catálogo · no equivalen a un patrón de confección.
+        </p>
+      )}
+    </div>
+  );
+  const render2DWorkspace = (mobile = false) => (
+    <section
+      className={`flex min-h-0 min-w-0 flex-col gap-2 overflow-hidden ${
+        !show2D ? "hidden" : mobile && isSplitMode ? "flex-[1.25]" : mobile ? "flex-1" : isSplitMode ? "flex-[1.15]" : "flex-1"
+      }`}
+      aria-label="Editor bidimensional"
+    >
+      {isTshirt && (
+        <div className="flex shrink-0 items-center justify-between gap-2 rounded-xl border border-[#e2e4ed] bg-white p-1.5">
+          <span className="px-1 text-[10px] font-bold text-gray-700">Editar</span>
+          <div className="flex gap-1">
+            <button
+              type="button"
+              aria-pressed={editorLayer === "pattern"}
+              onClick={() => setEditorLayer("pattern")}
+              className={`rounded-lg px-2 py-1.5 text-[10px] font-bold ${
+                editorLayer === "pattern" ? "bg-[#e8f4d0] text-gray-900" : "text-gray-600"
+              }`}
+            >
+              Piezas del patrón
+            </button>
+            <button
+              type="button"
+              aria-pressed={editorLayer === "surfaces"}
+              onClick={() => setEditorLayer("surfaces")}
+              className={`rounded-lg px-2 py-1.5 text-[10px] font-bold ${
+                editorLayer === "surfaces" ? "bg-[#e8f4d0] text-gray-900" : "text-gray-600"
+              }`}
+            >
+              Estampado catálogo
+            </button>
+          </div>
+        </div>
+      )}
+      {isTshirt && (
+        <div className={`min-h-0 flex-1 overflow-hidden ${editorLayer === "pattern" ? "flex" : "hidden"}`}>
+          <PatternEditor
+            activePieceId={selectedPatternPieceId}
+            onActivePieceChange={setSelectedPatternPieceId}
+            onCanvasReady={handlePatternCanvasReady}
+            fabricColor={tshirtColor}
+            unit={patternUnit}
+            onUnitChange={setPatternUnit}
+            zoom={patternZoom}
+            onZoomChange={setPatternZoom}
+            canvasGeneration={canvasGeneration}
+            onLoadError={reportCanvasError}
+          />
+        </div>
+      )}
+      <div className={`min-h-0 flex-1 overflow-hidden ${!isTshirt || editorLayer === "surfaces" ? "flex" : "hidden"}`}>
+        {renderLegacySurfaces()}
+      </div>
+    </section>
+  );
+  const render3DWorkspace = (mobile = false) => {
+    const isPatternTextureActive = isTshirt && editorLayer === "pattern";
+    return (
+      <section
+        className={`relative min-h-0 min-w-0 overflow-hidden isolate ${
+          !show3D ? "hidden" : mobile && isSplitMode ? "flex-[0.75]" : !mobile && isSplitMode ? "flex-[0.85]" : "flex-1"
+        }`}
+        aria-label="Vista tridimensional"
+      >
+        <ProductPreview
+          model={productModel}
+          tshirtColor={tshirtColor}
+          frontTexture={isPatternTextureActive ? pieceTextures.front || designTextureFront : designTextureFront}
+          backTexture={isPatternTextureActive ? pieceTextures.back || designTextureBack : designTextureBack}
+          selectedTexture={selectedTexture}
+          pieceTextures={isPatternTextureActive ? pieceTextures : {}}
+          fabricFinish={fabricFinish}
+          onViewChange={handleViewChange}
+        />
+        {isTshirt && (
+          <p className="pointer-events-none absolute bottom-2 left-2 right-2 z-10 rounded-lg border border-amber-300 bg-white/90 p-2 text-center text-[9px] leading-relaxed text-gray-700">
+            El modelo muestra una proyección gráfica en frente, espalda y mangas; no valida la geometría del patrón, escala ni calce. Cuello y etiqueta interior no tienen superficie 3D asignada. El acabado de tela es visual.
+          </p>
+        )}
+        {Object.values(textureErrors)[0] && (
+          <p role="status" className="absolute left-2 top-10 z-10 rounded-lg border border-red-300 bg-white p-2 text-[10px] text-red-800">
+            No se sincronizó una textura del patrón: {Object.values(textureErrors)[0]}
+          </p>
+        )}
+        {isTshirt && !mobile && (
+          <Loader
+            containerStyles={{ position: "absolute", inset: 0, background: "rgba(255,255,255,0.9)" }}
+            dataStyles={{ color: "#526b18", fontSize: "12px" }}
+            barStyles={{ backgroundColor: "#a3d635", height: "2px" }}
+          />
+        )}
+      </section>
+    );
   };
 
   return (
@@ -261,8 +634,12 @@ function DesignerContent() {
                 className="max-w-56 rounded-lg border border-[#e2e4ed] bg-white px-2 py-1.5 text-xs text-gray-800"
                 aria-label="Producto"
               >
-                {productModels.map((model) => (
-                  <option key={model.id} value={model.id}>{model.name}</option>
+                {productModelGroups.map((group) => (
+                  <optgroup key={group.label} label={group.label}>
+                    {group.models.map((model) => (
+                      <option key={model.id} value={model.id}>{model.name}</option>
+                    ))}
+                  </optgroup>
                 ))}
               </select>
             </label>
@@ -272,7 +649,7 @@ function DesignerContent() {
                   key={surface.id}
                   onClick={() => handleSurfaceChange(surface, index)}
                   className={`rounded-full px-3 py-1.5 text-xs font-bold transition ${
-                    selectedSurface.id === surface.id ? "bg-[#d9d4f2] text-gray-900" : "text-gray-600 hover:bg-violet-50"
+                    selectedSurface?.id === surface.id ? "bg-[#e8f4d0] text-gray-900" : "text-gray-600 hover:bg-lime-50"
                   }`}
                 >
                   {surface.label || surface.id}
@@ -312,93 +689,18 @@ function DesignerContent() {
 
         {modelsError && (
           <p role="status" className="mx-4 mt-2 rounded-xl border border-[#e2e4ed] bg-white px-3 py-2 text-xs text-gray-700">
-            {modelsError} Se mantiene el editor de remeras; los modelos de sublimación requieren que la API esté disponible.
+            {modelsError} Se muestra un modelo de demostración local. No hay medidas físicas de impresión verificadas.
+          </p>
+        )}
+        {usingFallbackModels && !modelsError && (
+          <p role="status" className="mx-4 mt-2 rounded-xl border border-[#e2e4ed] bg-white px-3 py-2 text-xs text-gray-700">
+            Modelo local de demostración. El lienzo no tiene escala física; faltan medidas verificadas del modelo.
           </p>
         )}
 
-        {/* Área de trabajo */}
-        <div className="flex-1 flex overflow-hidden relative">
-
-          {/* 3D — ocupa la mayor parte (isolate confina el canvas WebGL a su stacking context) */}
-          {viewMode === "combined" && <div className="flex-1 relative p-4 isolate z-0">
-            <div className="absolute inset-4 rounded-3xl bg-primary/5 blur-[60px] pointer-events-none" />
-            <div className="relative h-full glass-panel rounded-3xl overflow-hidden">
-              <ProductPreview
-                model={productModel}
-                tshirtColor={tshirtColor}
-                frontTexture={designTextureFront}
-                backTexture={designTextureBack}
-                selectedTexture={selectedTexture}
-                onViewChange={handleViewChange}
-              />
-              {isTshirt && <Loader containerStyles={{ position:"absolute", inset:0, background:"rgba(255,255,255,0.9)", borderRadius:"1.5rem" }}
-                dataStyles={{ color:"#7060bf", fontSize:"12px" }} barStyles={{ backgroundColor:"#75d4e1", height:"2px" }} />}
-            </div>
-            <p className="text-center text-[11px] text-gray-600 mt-2 flex items-center justify-center gap-1">
-              <span className="material-symbols-outlined text-[13px]">360</span>Arrastrá para rotar
-            </p>
-          </div>}
-
-          {/* La vista plana reutiliza los canvas Fabric de cada superficie. */}
-          <div
-            className={`canvas-viewport h-full min-h-0 max-h-full overflow-hidden p-4 isolate z-0 relative ${
-              viewMode === "flat"
-                ? "grid flex-1 items-stretch gap-3"
-                : "flex flex-shrink-0 flex-col items-center justify-center gap-3"
-            }`}
-            style={viewMode === "flat" ? { gridTemplateColumns: `repeat(${Math.max(1, Math.min(surfaces.length, 2))}, minmax(0, 1fr))` } : undefined}
-          >
-            {surfaces.length === 0 && (
-              <p role="status" className="max-w-sm rounded-xl border border-[#e2e4ed] bg-white p-4 text-center text-sm text-gray-700">
-                Este modelo no informa superficies imprimibles físicas. No se mostrarán guías hasta que el catálogo las defina.
-              </p>
-            )}
-            {surfaces.length > 0 && !hasDedicatedFlatTemplate && (
-              <p role="status" className="col-span-full self-center justify-self-center max-w-sm rounded-xl border border-amber-300 bg-white p-4 text-center text-sm text-gray-700">
-                Falta una plantilla plana propia para {productModel.name}. No se usa una superficie genérica.
-              </p>
-            )}
-            {hasDedicatedFlatTemplate && surfaces.map((surface, index) => {
-              const visible = showBothFlatSurfaces || selectedSurface.id === surface.id;
-              return (
-                <div
-                  key={`${surface.id}-${canvasGeneration}`}
-                  className={`surface-canvas-card min-w-0 min-h-0 ${viewMode === "flat" ? "flat-surface-card flex h-full w-full flex-col" : "shrink-0"} ${visible ? "flex" : "hidden"}`}
-                  onPointerDownCapture={() => activateSurface(surface, index)}
-                >
-                  {showBothFlatSurfaces && (
-                    <button
-                      type="button"
-                      onClick={() => handleSurfaceChange(surface, index)}
-                      aria-pressed={selectedSurface.id === surface.id}
-                      className={`flat-surface-heading mb-2 rounded-lg px-3 py-1.5 text-xs font-bold ${
-                        selectedSurface.id === surface.id ? "bg-[#d9d4f2] text-gray-900" : "bg-white text-gray-600"
-                      }`}
-                    >
-                      {surface.label || surface.id}
-                    </button>
-                  )}
-                  <div className={`glass-panel min-h-0 overflow-hidden border border-white/8 ${viewMode === "flat" ? "flex flex-1 items-center justify-center rounded-2xl" : "rounded-3xl"}`}>
-                    <TshirtCanvas
-                      svgPath={index === 1
-                        ? TSHIRT_TYPES[selectedType]?.backPath || TSHIRT_TYPES["crew-neck"].backPath
-                        : TSHIRT_TYPES[selectedType]?.frontPath || TSHIRT_TYPES["crew-neck"].frontPath}
-                      view={index === 1 ? "back" : "front"}
-                      model={productModel}
-                      surface={surface}
-                      initialDesign={sourceDesign}
-                      layoutMode={viewMode}
-                      onLoadError={reportCanvasError}
-                    />
-                  </div>
-                </div>
-              );
-            })}
-            {surfaces.length > 0 && hasDedicatedFlatTemplate && <p className="col-span-full text-center text-[11px] text-gray-600 flex items-center justify-center gap-1">
-              <span className="material-symbols-outlined text-[13px]">edit</span>
-              {showBothFlatSurfaces ? "Editá frente y espalda directamente en cada superficie" : "Editá el diseño directamente en el plano"}
-            </p>}
-          </div>
+        <div className="flex min-h-0 min-w-0 flex-1 gap-3 overflow-hidden relative p-3">
+          {render3DWorkspace()}
+          {render2DWorkspace()}
 
           {/* Panel herramientas flotante — se abre sobre el 3D, no tapa el canvas */}
           <AnimatePresence>
@@ -432,6 +734,15 @@ function DesignerContent() {
                     productModel={productModel}
                     onProjectLoad={handleProjectLoad}
                     cartEnabled={isTshirt}
+                    activeCanvasOverride={activeEditorCanvas}
+                    activeCanvasKey={activeEditorCanvasKey}
+                    patternCanvases={patternCanvases}
+                    garmentDesignerConfig={garmentDesignerConfig}
+                    onGarmentDesignerLoad={handleGarmentDesignerLoad}
+                    printGuideSettings={printGuideSettings}
+                    onPrintGuideLoad={setPrintGuideSettings}
+                    fabricFinish={fabricFinish}
+                    onFabricFinishChange={setFabricFinish}
                   />
                 </div>
               </motion.div>
@@ -460,8 +771,12 @@ function DesignerContent() {
                 className="max-w-[65vw] rounded-lg border border-[#e2e4ed] bg-white px-2 py-1 text-xs text-gray-800"
                 aria-label="Producto"
               >
-                {productModels.map((model) => (
-                  <option key={model.id} value={model.id}>{model.name}</option>
+                {productModelGroups.map((group) => (
+                  <optgroup key={group.label} label={group.label}>
+                    {group.models.map((model) => (
+                      <option key={model.id} value={model.id}>{model.name}</option>
+                    ))}
+                  </optgroup>
                 ))}
               </select>
             </label>
@@ -479,8 +794,8 @@ function DesignerContent() {
                 key={`${surface.id}-${canvasGeneration}`}
                 onClick={() => handleSurfaceChange(surface, index)}
                 className={`shrink-0 rounded-full border px-3 py-1 text-[11px] font-bold ${
-                  selectedSurface.id === surface.id
-                    ? "border-[#75d4e1] bg-[#d9d4f2] text-gray-900"
+                  selectedSurface?.id === surface.id
+                    ? "border-[#a3d635] bg-[#e8f4d0] text-gray-900"
                     : "border-[#e2e4ed] bg-white text-gray-600"
                 }`}
               >
@@ -508,69 +823,23 @@ function DesignerContent() {
 
         {modelsError && (
           <p role="status" className="mx-3 mt-2 rounded-lg border border-[#e2e4ed] bg-white px-3 py-2 text-[11px] text-gray-700">
-            {modelsError} El editor de remeras sigue disponible.
+            {modelsError} Se muestra un modelo de demostración local. No hay medidas físicas de impresión verificadas.
+          </p>
+        )}
+        {usingFallbackModels && !modelsError && (
+          <p role="status" className="mx-3 mt-2 rounded-lg border border-[#e2e4ed] bg-white px-3 py-2 text-[11px] text-gray-700">
+            Modelo local de demostración. El lienzo no tiene escala física; faltan medidas verificadas del modelo.
           </p>
         )}
 
-        {/* Canvas 2D + 3D siempre montados para mantener sincronización
-            NOTE: "isolate z-0" crea un stacking context propio para cada canvas.
-            Sin esto, en mobile los canvas (WebGL/Fabric) son promovidos por la GPU
-            y se dibujan POR ENCIMA del carrito aunque este sea fixed z-9999. */}
-        <div className="flex-1 flex flex-col overflow-hidden">
-          {/* Canvas 2D */}
-          <div className={`canvas-viewport ${viewMode === "flat" ? "flex-1" : "flex-[1.15] min-h-[210px]"} flex items-center justify-center p-3 overflow-hidden relative z-0 isolate`}>
-            {surfaces.length === 0 && (
-              <p role="status" className="max-w-sm rounded-xl border border-[#e2e4ed] bg-white p-4 text-center text-xs text-gray-700">
-                Este modelo no informa superficies imprimibles físicas. No se mostrarán guías hasta que el catálogo las defina.
-              </p>
-            )}
-            {surfaces.length > 0 && !hasDedicatedFlatTemplate && (
-              <p role="status" className="max-w-sm rounded-xl border border-amber-300 bg-white p-4 text-center text-xs text-gray-700">
-                Falta una plantilla plana propia para {productModel.name}. No se usa una superficie genérica.
-              </p>
-            )}
-            {hasDedicatedFlatTemplate && surfaces.map((surface, index) => (
-              <div
-                key={`${surface.id}-${canvasGeneration}`}
-                className={`glass-panel rounded-2xl overflow-hidden border border-white/8 ${
-                  selectedSurface.id === surface.id ? "block" : "hidden"
-                }`}
-              >
-                <TshirtCanvas
-                  svgPath={index === 1
-                    ? TSHIRT_TYPES[selectedType]?.backPath || TSHIRT_TYPES["crew-neck"].backPath
-                    : TSHIRT_TYPES[selectedType]?.frontPath || TSHIRT_TYPES["crew-neck"].frontPath}
-                  view={index === 1 ? "back" : "front"}
-                  model={productModel}
-                  surface={surface}
-                  initialDesign={sourceDesign}
-                  layoutMode={viewMode}
-                  onLoadError={reportCanvasError}
-                />
-              </div>
-            ))}
-          </div>
-
-          {/* Divider */}
-          {viewMode === "combined" && <div className="flex items-center justify-center py-1 flex-shrink-0">
-            <div className="flex items-center gap-2 text-[10px] text-gray-700 font-bold uppercase">
-              <div className="w-8 h-px bg-white/10" />
-              <span className="material-symbols-outlined text-[14px]">view_in_ar</span>
-              <div className="w-8 h-px bg-white/10" />
+        <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
+          {render2DWorkspace(true)}
+          {isSplitMode && (
+            <div className="flex shrink-0 items-center justify-center py-1">
+              <span className="material-symbols-outlined text-[14px] text-gray-500">view_in_ar</span>
             </div>
-          </div>}
-
-          {/* Modelo 3D — isolate evita que el canvas WebGL tape el carrito en mobile */}
-          {viewMode === "combined" && <div className="flex-[0.85] min-h-[180px] relative z-0 isolate">
-            <ProductPreview
-              model={productModel}
-              tshirtColor={tshirtColor}
-              frontTexture={designTextureFront}
-              backTexture={designTextureBack}
-              selectedTexture={selectedTexture}
-              onViewChange={handleViewChange}
-            />
-          </div>}
+          )}
+          {render3DWorkspace(true)}
         </div>
 
         {/* Botón flotante agregar al carrito */}
@@ -627,6 +896,15 @@ function DesignerContent() {
                     onProjectLoad={handleProjectLoad}
                     cartEnabled={isTshirt}
                     onDone={() => setMenuOpen(false)}
+                    activeCanvasOverride={activeEditorCanvas}
+                    activeCanvasKey={activeEditorCanvasKey}
+                    patternCanvases={patternCanvases}
+                    garmentDesignerConfig={garmentDesignerConfig}
+                    onGarmentDesignerLoad={handleGarmentDesignerLoad}
+                    printGuideSettings={printGuideSettings}
+                    onPrintGuideLoad={setPrintGuideSettings}
+                    fabricFinish={fabricFinish}
+                    onFabricFinishChange={setFabricFinish}
                   />
                 </div>
               </motion.div>

@@ -1,4 +1,5 @@
-const API = (import.meta.env.VITE_BACKEND_URL || "http://localhost:3000").replace(/\/$/, "");
+import { apiUrl } from "../../lib/apiBase.js";
+import { IMAGE_TRANSFORM_PROPERTIES } from "./imageTransformUtils.js";
 
 async function readResponse(response) {
   const data = await response.json().catch(() => ({}));
@@ -55,7 +56,7 @@ async function authenticatedFetch(url, options = {}) {
   });
   let response = await request();
   if (response.status !== 401) return response;
-  const refreshResponse = await fetch(`${API}/api/auth/refresh`, { method: "POST", credentials: "include" });
+  const refreshResponse = await fetch(apiUrl("/api/auth/refresh"), { method: "POST", credentials: "include" });
   if (!refreshResponse.ok) return response;
   const { accessToken } = await refreshResponse.json().catch(() => ({}));
   if (!accessToken) return response;
@@ -65,14 +66,14 @@ async function authenticatedFetch(url, options = {}) {
 }
 
 export async function listDesignProjects() {
-  const data = await readResponse(await authenticatedFetch(`${API}/api/projects`));
+  const data = await readResponse(await authenticatedFetch(apiUrl("/api/projects")));
   return data.projects || [];
 }
 
 export async function saveDesignProject(project) {
   const draftId = project.id || currentProjectId();
   const body = project.id ? project : { ...project, draftId };
-  const data = await readResponse(await authenticatedFetch(`${API}/api/projects${project.id ? `/${encodeURIComponent(project.id)}` : ""}`, {
+  const data = await readResponse(await authenticatedFetch(apiUrl(`/api/projects${project.id ? `/${encodeURIComponent(project.id)}` : ""}`), {
     method: project.id ? "PUT" : "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(body),
@@ -82,7 +83,7 @@ export async function saveDesignProject(project) {
 }
 
 export async function getDesignProject(id) {
-  const data = await readResponse(await authenticatedFetch(`${API}/api/projects/${encodeURIComponent(id)}`));
+  const data = await readResponse(await authenticatedFetch(apiUrl(`/api/projects/${encodeURIComponent(id)}`)));
   setCurrentProjectId(data.project.id);
   return data.project;
 }
@@ -91,7 +92,7 @@ export async function uploadPrivateDesignAsset(file) {
   const formData = new FormData();
   formData.append("image", file);
   formData.append("projectId", currentProjectId());
-  const data = await readResponse(await authenticatedFetch(`${API}/api/private-assets`, {
+  const data = await readResponse(await authenticatedFetch(apiUrl("/api/private-assets"), {
     method: "POST",
     body: formData,
   }));
@@ -99,19 +100,19 @@ export async function uploadPrivateDesignAsset(file) {
 }
 
 export async function listPrivateDesignAssets() {
-  const params = new URLSearchParams({ projectId: currentProjectId() });
-  const data = await readResponse(await authenticatedFetch(`${API}/api/private-assets?${params}`));
+  const params = new URLSearchParams({ scope: "all" });
+  const data = await readResponse(await authenticatedFetch(apiUrl(`/api/private-assets?${params}`)));
   return data.assets || [];
 }
 
 export async function listProductModels() {
-  const data = await readResponse(await fetch(`${API}/api/products/models`));
+  const data = await readResponse(await fetch(apiUrl("/api/products/models")));
   return data.models || [];
 }
 
 export async function getPrivateDesignAssetUrl(path) {
   const params = new URLSearchParams({ path });
-  const data = await readResponse(await authenticatedFetch(`${API}/api/private-assets/file?${params}`));
+  const data = await readResponse(await authenticatedFetch(apiUrl(`/api/private-assets/file?${params}`)));
   return data.url;
 }
 
@@ -122,12 +123,33 @@ function visitObjects(objects, visit) {
   }
 }
 
+export function serializeCanvasObjectsForProject(objects) {
+  const serialized = JSON.parse(JSON.stringify(Array.isArray(objects) ? objects : []));
+  visitObjects(serialized, (object) => {
+    if (typeof object.privateAssetPath === "string" && object.privateAssetPath) {
+      object.src = `private-asset:${object.privateAssetPath}`;
+    }
+  });
+  return serialized;
+}
+
+function copyPrivateAssetReferences(serializedObjects, liveObjects) {
+  if (!Array.isArray(serializedObjects) || !Array.isArray(liveObjects)) return;
+  serializedObjects.forEach((serialized, index) => {
+    const live = liveObjects[index];
+    if (!serialized || !live) return;
+    if (typeof live.privateAssetPath === "string" && live.privateAssetPath) {
+      serialized.privateAssetPath = live.privateAssetPath;
+    }
+    copyPrivateAssetReferences(serialized.objects, live.getObjects?.() || live._objects);
+  });
+}
+
 export function serializeCanvasForProject(canvas) {
   if (!canvas) return { version: "7.4.0", objects: [] };
-  const json = canvas.toJSON(["assetId", "privateAssetPath"]);
-  visitObjects(json.objects, (object) => {
-    if (object.privateAssetPath) object.src = `private-asset:${object.privateAssetPath}`;
-  });
+  const json = canvas.toJSON(IMAGE_TRANSFORM_PROPERTIES);
+  copyPrivateAssetReferences(json.objects, canvas.getObjects?.());
+  json.objects = serializeCanvasObjectsForProject(json.objects);
   return json;
 }
 
@@ -138,7 +160,7 @@ export async function hydrateProjectCanvas(canvasJson) {
   visitObjects(json.objects, (object) => {
     if (object.privateAssetPath && (
       object.src?.startsWith("private-asset:") ||
-      (canRefreshPrivateUrls && !object.src?.startsWith("data:"))
+      canRefreshPrivateUrls
     )) {
       object.crossOrigin = "anonymous";
       const objects = paths.get(object.privateAssetPath) || [];

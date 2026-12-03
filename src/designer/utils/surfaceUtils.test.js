@@ -1,24 +1,41 @@
 import { describe, expect, it } from "vitest";
 import {
   adaptCanvasToSurface,
+  convertLength,
+  formatLength,
   getProductionSize,
   getProductSurfaces,
   getSurfaceCanvasSize,
+  getSurfacePhysicalDimensions,
 } from "./surfaceUtils.js";
 
 describe("surfaceUtils", () => {
-  it("uses physical catalog surfaces and does not invent surfaces for other products", () => {
+  it("converts physical lengths between millimeters, centimeters, and inches", () => {
+    expect(convertLength(30, "cm", "mm")).toBe(300);
+    expect(convertLength(300, "mm", "in")).toBeCloseTo(11.811);
+    expect(convertLength(1, "in", "cm")).toBe(2.54);
+    expect(formatLength(300, "cm")).toBe("30");
+    expect(formatLength(101.6, "mm")).toBe("101.6");
+    expect(() => convertLength(1, "yards", "mm")).toThrow(RangeError);
+  });
+
+  it("preserves catalog surface IDs without inventing physical dimensions", () => {
     const capSurface = { id: "front-panel", label: "Panel frontal", widthMm: 120, heightMm: 60 };
     expect(getProductSurfaces({ id: "cap-standard" })).toEqual([]);
     expect(getProductSurfaces({
       id: "cap-standard",
       print_surfaces: [{ id: "front-panel", label: "Panel frontal" }],
-    })).toEqual([]);
+    })).toEqual([{ id: "front-panel", label: "Panel frontal" }]);
     expect(getProductSurfaces({
       id: "cap-standard",
       print_surfaces: [capSurface],
     })).toEqual([capSurface]);
-    expect(getProductSurfaces({ id: "tee-classic" })).toHaveLength(2);
+    const fallbackSurfaces = getProductSurfaces({ id: "tee-classic" });
+    expect(fallbackSurfaces).toEqual([
+      { id: "front", label: "Frente" },
+      { id: "back", label: "Espalda" },
+    ]);
+    expect(fallbackSurfaces.every((surface) => !getSurfacePhysicalDimensions(surface))).toBe(true);
   });
 
   it("fits each print surface into the editor while keeping its proportions", () => {
@@ -30,6 +47,18 @@ describe("surfaceUtils", () => {
       { id: "top", diameterMm: 180 },
       "plate-standard",
     )).toEqual({ width: 450, height: 450 });
+    expect(getSurfaceCanvasSize({ id: "front-panel" }, "cap-standard"))
+      .toMatchObject({ width: 450, height: 500 });
+    const provisionalSurface = {
+      id: "face",
+      widthMm: 200,
+      heightMm: 300,
+      physicalDimensionsVerified: false,
+      designAspectRatio: 2 / 3,
+    };
+    expect(getSurfaceCanvasSize(provisionalSurface, "aluminum-rect-20x30-provisional"))
+      .toEqual({ width: 333, height: 500 });
+    expect(getSurfacePhysicalDimensions(provisionalSurface)).toBeNull();
   });
 
   it("scales and centers artwork when adapting it to another surface", () => {
@@ -47,7 +76,8 @@ describe("surfaceUtils", () => {
     });
   });
 
-  it("derives production pixels from millimeters and the model DPI", () => {
+  it("derives production pixels only when physical dimensions and model DPI are provided", () => {
+    expect(getProductionSize({}, { widthMm: 200, heightMm: 90 })).toBeNull();
     expect(getProductionSize(
       { production_template: { resolutionDpi: 300 } },
       { widthMm: 200, heightMm: 90 },
@@ -60,5 +90,9 @@ describe("surfaceUtils", () => {
       width: 2362,
       height: 1063,
     });
+    expect(getProductionSize(
+      { provisional: true, production_template: { resolutionDpi: 300 } },
+      { widthMm: 200, heightMm: 300 },
+    )).toBeNull();
   });
 });

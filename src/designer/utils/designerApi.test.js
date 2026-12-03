@@ -5,8 +5,11 @@ import {
   getDesignProject,
   hydrateProjectCanvas,
   listDesignProjects,
+  listPrivateDesignAssets,
   saveDesignProject,
+  serializeCanvasObjectsForProject,
   serializeCanvasForProject,
+  uploadPrivateDesignAsset,
 } from "./designerApi.js";
 
 const testUserId = "2f64a884-8719-4c27-9b40-6ae9d5730c25";
@@ -16,23 +19,48 @@ const accessTokenFor = (id) => `header.${btoa(JSON.stringify({ id })).replace(/=
 afterEach(() => {
   localStorage.clear();
   vi.unstubAllGlobals();
+  vi.unstubAllEnvs();
 });
 
 describe("private asset persistence in saved canvases", () => {
+  it("round-trips image position, proportional scale, rotation and placed size", async () => {
+    const transformedImage = {
+      type: "Image",
+      left: 123.5,
+      top: 86.25,
+      scaleX: 0.48,
+      scaleY: 0.48,
+      angle: 27,
+      originalScaleX: 0.24,
+      originalScaleY: 0.24,
+    };
+    const saved = serializeCanvasForProject({
+      toJSON: () => ({ version: "7.4.0", objects: [{ ...transformedImage }] }),
+    });
+    const reopened = await hydrateProjectCanvas(saved);
+
+    expect(reopened.objects[0]).toMatchObject(transformedImage);
+  });
+
   it("serializes paths instead of expiring signed URLs and refreshes each path once on restore", async () => {
     localStorage.setItem("accessToken", "synthetic-access-token");
     const saved = serializeCanvasForProject({
-      toJSON: () => ({
+      toJSON: (properties) => {
+        expect(properties).toContain("originalScaleX");
+        expect(properties).toContain("originalScaleY");
+        return ({
         version: "7.4.0",
         objects: [
-          { type: "Image", src: "https://signed.example/old", privateAssetPath: "user-a/file-a.png" },
+          { type: "Image", src: "https://signed.example/old", privateAssetPath: "user-a/file-a.png", originalScaleX: 0.4, originalScaleY: 0.4 },
           { type: "Group", objects: [
             { type: "Image", src: "https://signed.example/old", privateAssetPath: "user-a/file-a.png" },
           ] },
         ],
-      }),
+        });
+      },
     });
     expect(saved.objects[0].src).toBe("private-asset:user-a/file-a.png");
+    expect(saved.objects[0]).toMatchObject({ originalScaleX: 0.4, originalScaleY: 0.4 });
 
     const fetchMock = vi.fn(async () => ({
       ok: true,
@@ -48,11 +76,87 @@ describe("private asset persistence in saved canvases", () => {
     expect(restored.objects[0].crossOrigin).toBe("anonymous");
   });
 
-  it("keeps local data URLs usable without making private-storage requests", async () => {
+  it("removes inline bytes when a local-storage object has a private asset reference", () => {
+    const localObjects = [
+      {
+        type: "Image",
+        src: "data:image/png;base64,AAABINARY",
+        privateAssetPath: "user-a/project-a/asset.png",
+        left: 42,
+        scaleX: 1.4,
+        angle: 17,
+      },
+      { type: "Group", objects: [{ type: "Image", src: "data:image/jpeg;base64,BB", privateAssetPath: "user-a/project-a/nested.jpg" }] },
+    ];
+
+    const serialized = serializeCanvasObjectsForProject(localObjects);
+
+    expect(serialized[0]).toMatchObject({
+      src: "private-asset:user-a/project-a/asset.png",
+      privateAssetPath: "user-a/project-a/asset.png",
+      left: 42,
+      scaleX: 1.4,
+      angle: 17,
+    });
+    expect(serialized[1].objects[0].src).toBe("private-asset:user-a/project-a/nested.jpg");
+    expect(JSON.stringify(serialized)).not.toContain("data:image");
+    expect(JSON.stringify(serialized)).not.toContain("base64");
+    expect(JSON.stringify(localObjects)).toContain("data:image");
+  });
+
+  it("copies private image metadata from live Fabric objects when toJSON omits it", () => {
+    const canvas = {
+      toJSON: () => ({
+        version: "7.4.0",
+        objects: [
+          { type: "Image", src: "data:image/png;base64,AAABINARY", left: 15, angle: 22 },
+          { type: "Group", objects: [{ type: "Image", src: "data:image/jpeg;base64,BB" }] },
+        ],
+      }),
+      getObjects: () => [
+        { privateAssetPath: "user-a/project-a/live.png" },
+        { getObjects: () => [{ privateAssetPath: "user-a/project-a/nested-live.jpg" }] },
+      ],
+    };
+
+    const serialized = serializeCanvasForProject(canvas);
+
+    expect(serialized.objects[0]).toMatchObject({
+      src: "private-asset:user-a/project-a/live.png",
+      privateAssetPath: "user-a/project-a/live.png",
+      left: 15,
+      angle: 22,
+    });
+    expect(serialized.objects[1].objects[0]).toMatchObject({
+      src: "private-asset:user-a/project-a/nested-live.jpg",
+      privateAssetPath: "user-a/project-a/nested-live.jpg",
+    });
+    expect(JSON.stringify(serialized)).not.toContain("data:image");
+    expect(JSON.stringify(serialized)).not.toContain("base64");
+  });
+
+  it("refreshes a legacy inline image URL from its private asset reference", async () => {
+    localStorage.setItem("accessToken", "synthetic-access-token");
+    const fetchMock = vi.fn(async () => ({
+      ok: true,
+      json: async () => ({ url: "https://signed.example/refreshed" }),
+    }));
+    vi.stubGlobal("fetch", fetchMock);
+    const restored = await hydrateProjectCanvas({
+      objects: [{ type: "Image", src: "data:image/png;base64,AA==", privateAssetPath: "user-a/project-a/file-a.png" }],
+    });
+
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(fetchMock.mock.calls[0][0]).toContain("/api/private-assets/file?");
+    expect(restored.objects[0].src).toBe("https://signed.example/refreshed");
+    expect(restored.objects[0].privateAssetPath).toBe("user-a/project-a/file-a.png");
+  });
+
+  it("keeps an unbacked local data URL usable when there is no private reference", async () => {
     const fetchMock = vi.fn();
     vi.stubGlobal("fetch", fetchMock);
     const restored = await hydrateProjectCanvas({
-      objects: [{ type: "Image", src: "data:image/png;base64,AA==", privateAssetPath: "user-a/file-a.png" }],
+      objects: [{ type: "Image", src: "data:image/png;base64,AA==" }],
     });
 
     expect(fetchMock).not.toHaveBeenCalled();
@@ -117,5 +221,41 @@ describe("project API integration", () => {
     expect(fetchMock.mock.calls[2][1].method).toBe("PUT");
     expect(fetchMock.mock.calls[3][0]).toMatch(new RegExp(`/api/projects/${testProjectId}$`));
     expect(JSON.parse(fetchMock.mock.calls[1][1].body).draftId).toBe(testProjectId);
+  });
+
+  it("sends private-image multipart data and preserves project query parameters on same-origin URLs", async () => {
+    vi.stubEnv("VITE_BACKEND_URL", "");
+    localStorage.setItem("accessToken", accessTokenFor(testUserId));
+    localStorage.setItem(`designerDraftProjectId:${testUserId}`, testProjectId);
+    const file = new File(["synthetic image"], "mark.png", { type: "image/png" });
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce({ ok: true, status: 201, json: async () => ({ asset: { path: "private/key.png" } }) })
+      .mockResolvedValueOnce({ ok: true, status: 200, json: async () => ({ assets: [] }) });
+    vi.stubGlobal("fetch", fetchMock);
+
+    await expect(uploadPrivateDesignAsset(file)).resolves.toEqual({ path: "private/key.png" });
+    await expect(listPrivateDesignAssets()).resolves.toEqual([]);
+
+    expect(fetchMock.mock.calls[0][0]).toBe("/api/private-assets");
+    expect(fetchMock.mock.calls[0][1].method).toBe("POST");
+    expect(fetchMock.mock.calls[0][1].body).toBeInstanceOf(FormData);
+    expect(fetchMock.mock.calls[0][1].body.get("image")).toBe(file);
+    expect(fetchMock.mock.calls[0][1].body.get("projectId")).toBe(testProjectId);
+    expect(fetchMock.mock.calls[0][1].headers).not.toHaveProperty("Content-Type");
+    expect(fetchMock.mock.calls[0][1].headers.Authorization).toMatch(/^Bearer /);
+    expect(fetchMock.mock.calls[1][0]).toBe("/api/private-assets?scope=all");
+  });
+
+  it("lists all private files without creating or changing the current draft project id", async () => {
+    vi.stubEnv("VITE_BACKEND_URL", "");
+    localStorage.setItem("accessToken", accessTokenFor(testUserId));
+    const fetchMock = vi.fn(async () => ({ ok: true, status: 200, json: async () => ({ assets: [] }) }));
+    vi.stubGlobal("fetch", fetchMock);
+
+    await expect(listPrivateDesignAssets()).resolves.toEqual([]);
+
+    expect(fetchMock.mock.calls[0][0]).toBe("/api/private-assets?scope=all");
+    expect(fetchMock.mock.calls[0][1].headers.Authorization).toMatch(/^Bearer /);
+    expect(localStorage.getItem(`designerDraftProjectId:${testUserId}`)).toBeNull();
   });
 });

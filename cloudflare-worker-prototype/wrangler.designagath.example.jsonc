@@ -1,0 +1,26 @@
+{
+  "$schema": "./node_modules/wrangler/config-schema.json",
+  "name": "designagath",
+  "main": "src/index.mjs",
+  "compatibility_date": "2026-11-27",
+  "workers_dev": true,
+  "observability": { "enabled": true },
+  "vars": {
+    "FRONTEND_ORIGINS": "REEMPLAZAR-POR-ORIGEN-EXACTO-DEL-FRONTEND-DE-DESIGNAGATH",
+    "PAYMENT_SIMULATION": "true"
+  },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "designagath-db",
+      "database_id": "REEMPLAZAR-POR-UUID-DE-D1-DESIGNAGATH",
+      "migrations_dir": "migrations"
+    }
+  ],
+  "r2_buckets": [
+    {
+      "binding": "PRIVATE_ASSETS",
+      "bucket_name": "designagath-private"
+    }
+  ]
+}

@@ -18,7 +18,8 @@ describe("products without a verified 3D asset", () => {
     render(<UniversalProductModel model={model} />);
 
     expect(screen.getByRole("status").textContent).toContain(model.name);
-    expect(screen.getByRole("status").textContent).toContain("Falta un modelo 3D propio");
+    expect(screen.getByRole("status").textContent).toContain("Falta un modelo 3D propio y un mapeo de textura verificado");
+    expect(screen.getByRole("status").textContent).toContain("superficies informadas por el catálogo");
     expect(screen.getByRole("status").textContent).toContain("no está preparado para producción");
   });
 });

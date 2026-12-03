@@ -6,8 +6,10 @@
     "dev": "wrangler dev --local --config wrangler.jsonc --port 8787 --persist-to .wrangler/phase1c-state",
     "migrate:local": "wrangler d1 migrations apply anathel-mvp-local --local --config wrangler.jsonc --persist-to .wrangler/phase1c-state",
     "test:local": "powershell -NoProfile -ExecutionPolicy Bypass -File ./test-local-mvp.ps1",
+    "test:unit": "node --test ./test-assets-designs-utils.test.mjs ./test-commerce-utils.test.mjs",
     "test:api-local": "node test-local.mjs",
     "test:restart-local": "node test-persistence-after-restart.mjs",
+    "build": "wrangler deploy --dry-run --outdir .wrangler/build --config wrangler.jsonc",
     "profile:bcrypt": "node profile-bcrypt.mjs",
     "dev:pg-local": "wrangler dev --local --config wrangler.pg-lab.jsonc --port 8788",
     "test:pg-local": "node test-pg-local.mjs"

@@ -82,6 +82,93 @@ describe("ProjectManager flat surface persistence", () => {
     });
   });
 
+  it("persists every pattern-piece canvas and the versioned garment configuration", async () => {
+    const bodyCanvas = {
+      width: 540,
+      height: 745,
+      toJSON: () => ({ version: "7.4.0", objects: [{
+        type: "textbox", text: "PATRÓN", left: 123.5, top: 234.25, scaleX: 1.4, scaleY: 0.8, angle: 27,
+      }] }),
+    };
+    const sleeveCanvas = {
+      width: 380,
+      height: 330,
+      toJSON: () => ({ version: "7.4.0", objects: [{ text: "MANGA" }] }),
+    };
+    renderManager({
+      patternCanvases: { front: bodyCanvas, "sleeve-left": sleeveCanvas },
+      garmentDesignerConfig: {
+        unit: "cm",
+        viewMode: "3d",
+        selectedPieceId: "sleeve-left",
+        fabricFinish: "sports",
+        zoom: 1.25,
+        editorLayer: "pattern",
+      },
+      printGuideSettings: {
+        "tee-classic:front": {
+          selectedGuideId: "front-full",
+          measurementUnit: "mm",
+          guideDimensions: { "tee-classic:front::M:front-full": { widthMm: 304.8, heightMm: 355.6 } },
+          surfaceMeasurements: {
+            circumferenceMm: 236.982,
+            printableHeightMm: 101.6,
+            printableSurfaces: { wrap: true },
+            excludedZones: "Asa y costura",
+          },
+        },
+      },
+    });
+    await waitFor(() => expect(listDesignProjects).toHaveBeenCalled());
+    fireEvent.click(screen.getByRole("button", { name: "Guardar proyecto" }));
+
+    await waitFor(() => expect(saveDesignProject).toHaveBeenCalledTimes(1));
+    const saved = saveDesignProject.mock.calls[0][0];
+    expect(saved.canvas.products["tee-classic"].surfaces).not.toHaveProperty("pattern-front");
+    expect(saved.canvas.garmentDesigner).toMatchObject({
+      patternId: "tee-knit-basic-draft-v1",
+      unit: "cm",
+      viewMode: "3d",
+      selectedPieceId: "sleeve-left",
+      fabricFinish: "sports",
+      zoom: 1.25,
+      editorLayer: "pattern",
+    });
+    expect(saved.canvas.garmentDesigner.pieces).toHaveLength(6);
+    expect(saved.canvas.garmentDesigner.pieces.find(({ id }) => id === "front")).toMatchObject({
+      id: "front",
+      widthMm: 540,
+      heightMm: 745,
+      seamAllowanceMm: 10,
+      canvas: {
+        objects: [{
+          type: "textbox", text: "PATRÓN", left: 123.5, top: 234.25, scaleX: 1.4, scaleY: 0.8, angle: 27,
+        }],
+        width: 540,
+        height: 745,
+      },
+    });
+    expect(saved.canvas.garmentDesigner.pieces.find(({ id }) => id === "sleeve-left")).toMatchObject({
+      id: "sleeve-left",
+      widthMm: 380,
+      heightMm: 330,
+      seamAllowanceMm: 10,
+      canvas: { objects: [{ text: "MANGA" }], width: 380, height: 330 },
+    });
+    expect(saved.canvas.printGuideSettings).toMatchObject({
+      "tee-classic:front": {
+        selectedGuideId: "front-full",
+        measurementUnit: "mm",
+        surfaceMeasurements: {
+          circumferenceMm: 236.982,
+          printableHeightMm: 101.6,
+          printableSurfaces: { wrap: true },
+          excludedZones: "Asa y costura",
+        },
+      },
+    });
+  });
+
   it("restores each stored surface into its own local canvas slot", async () => {
     listDesignProjects.mockResolvedValue([{ id: "project-1", name: "Remera guardada" }]);
     getDesignProject.mockResolvedValue({
@@ -116,5 +203,197 @@ describe("ProjectManager flat surface persistence", () => {
       selectedCatalogProductId: "catalog-tee-1",
       tshirtColor: "#0486D7",
     });
+  });
+
+  it("restores pattern-piece JSON and saved editor settings", async () => {
+    listDesignProjects.mockResolvedValue([{ id: "project-pattern", name: "Patrón M" }]);
+    getDesignProject.mockResolvedValue({
+      id: "project-pattern",
+      name: "Patrón M",
+      productRef: "tee-classic",
+      variant: { surfaceId: "front" },
+      canvas: {
+        products: {
+          "tee-classic": {
+            surfaces: {
+              "pattern-sleeve-right": {
+                width: 380,
+                height: 330,
+                objects: [{ text: "MANGA" }],
+              },
+            },
+          },
+        },
+        garmentDesigner: {
+          patternId: "tee-knit-basic-draft-v1",
+          unit: "in",
+          viewMode: "pattern",
+          selectedPieceId: "sleeve-right",
+          fabricFinish: "cotton",
+          pieces: [{
+            id: "sleeve-right",
+            widthMm: 380,
+            heightMm: 330,
+            canvas: { version: "7.4.0", width: 380, height: 330, objects: [{ text: "MANGA" }] },
+          }],
+        },
+        printGuideSettings: {
+          "tee-classic:front": {
+            unit: "in",
+            selectedGuideId: "front-full",
+            measurementUnit: "in",
+            guideDimensions: { "legacy-guide": { width: 12, height: 14 } },
+            surfaceMeasurements: { circumference: 9.33, printableHeight: 4 },
+          },
+        },
+      },
+    });
+    const onGarmentDesignerLoad = vi.fn();
+    const onPrintGuideLoad = vi.fn();
+    renderManager({ onGarmentDesignerLoad, onPrintGuideLoad });
+    fireEvent.click(await screen.findByRole("button", { name: "Patrón M" }));
+
+    await waitFor(() => {
+      expect(JSON.parse(localStorage.getItem("neon-stitch-designer:tee-classic:pattern-sleeve-right")))
+        .toEqual([{ text: "MANGA" }]);
+    });
+    expect(onGarmentDesignerLoad).toHaveBeenCalledWith(
+      expect.objectContaining({ unit: "in", selectedPieceId: "sleeve-right" }),
+    );
+    expect(onPrintGuideLoad).toHaveBeenCalledWith({
+      "tee-classic:front": {
+        selectedGuideId: "front-full",
+        measurementUnit: "cm",
+        guideDimensions: { "legacy-guide": { widthMm: 304.8, heightMm: 355.6 } },
+        surfaceMeasurements: { circumferenceMm: 236.982, printableHeightMm: 101.6 },
+      },
+    });
+  });
+
+  it("restores pattern-only projects when no catalog surfaces were saved", async () => {
+    listDesignProjects.mockResolvedValue([{ id: "pattern-only", name: "Solo patrón" }]);
+    const transformedObject = {
+      type: "textbox", text: "MANGA", left: 81.25, top: 117.5, scaleX: 1.3, scaleY: 0.7, angle: -18,
+    };
+    getDesignProject.mockResolvedValue({
+      id: "pattern-only",
+      name: "Solo patrón",
+      productRef: "tee-classic",
+      variant: { surfaceId: "front" },
+      canvas: {
+        products: {},
+        garmentDesigner: {
+          patternId: "tee-knit-basic-draft-v1",
+          selectedPieceId: "sleeve-left",
+          pieces: [{
+            id: "sleeve-left",
+            canvas: { version: "7.4.0", width: 380, height: 330, objects: [transformedObject] },
+          }],
+        },
+      },
+    });
+    renderManager();
+    fireEvent.click(await screen.findByRole("button", { name: "Solo patrón" }));
+
+    await waitFor(() => {
+      expect(JSON.parse(localStorage.getItem("neon-stitch-designer:tee-classic:pattern-sleeve-left")))
+        .toEqual([transformedObject]);
+    });
+  });
+
+  it("saves provisional aluminum projects locally without production sizes and restores them", async () => {
+    const model = {
+      id: "aluminum-rect-20x30-provisional",
+      name: "Placa rectangular 20 × 30 cm — PROVISIONAL",
+      category: "placas-aluminio",
+      provisional: true,
+      productionEnabled: false,
+      print_surfaces: [{
+        id: "face",
+        label: "Cara frontal",
+        widthMm: 200,
+        heightMm: 300,
+        physicalDimensionsVerified: false,
+        designAspectRatio: 2 / 3,
+      }],
+      production_template: { resolutionDpi: 300 },
+    };
+    const canvas = {
+      width: 333,
+      height: 500,
+      toJSON: () => ({ version: "7.4.0", objects: [{ text: "PRUEBA", privateAssetPath: "projects/p1/image.png", src: "https://private.invalid/image.png" }] }),
+    };
+    renderManager({ productModel: model, productModels: [model], frontCanvas: canvas, backCanvas: null });
+
+    fireEvent.click(screen.getByRole("button", { name: "Guardar proyecto" }));
+    const projectButton = await screen.findByRole("button", { name: "Mi diseño" });
+    const storedProjects = JSON.parse(localStorage.getItem("anathel:provisional-aluminum-projects:v1"));
+    expect(storedProjects).toHaveLength(1);
+    expect(storedProjects[0].id).toMatch(/^local:/);
+    expect(storedProjects[0].production.products).toEqual({});
+    expect(storedProjects[0].canvas.surfaces.face.objects[0]).toMatchObject({
+      privateAssetPath: "projects/p1/image.png",
+      src: "private-asset:projects/p1/image.png",
+    });
+    expect(saveDesignProject).not.toHaveBeenCalled();
+
+    fireEvent.click(projectButton);
+    await waitFor(() => expect(getDesignProject).not.toHaveBeenCalled());
+    expect(JSON.parse(localStorage.getItem("neon-stitch-designer:aluminum-rect-20x30-provisional:face")))
+      .toMatchObject([{ text: "PRUEBA", privateAssetPath: "projects/p1/image.png" }]);
+    expect(screen.getByText(/exportación de producción está deshabilitada/i)).toBeTruthy();
+  });
+
+  it("keeps the declared plate surface visual-only and saves its project locally", async () => {
+    const model = {
+      id: "plate-standard",
+      name: "Plato estándar — PROVISIONAL",
+      category: "sublimacion",
+      provisional: true,
+      productionEnabled: false,
+      provisionalProductKind: "plate",
+      print_surfaces: [{
+        id: "top",
+        label: "Cara superior",
+        diameterMm: 180,
+        designAspectRatio: 1,
+        physicalDimensionsVerified: false,
+        geometryVerified: false,
+      }],
+      production_template: { resolutionDpi: 300 },
+    };
+    const canvas = {
+      width: 500,
+      height: 500,
+      toJSON: () => ({ version: "7.4.0", objects: [{
+        text: "PLATO",
+        privateAssetPath: "projects/plate/image.png",
+        src: "https://private.invalid/image.png",
+      }] }),
+    };
+    renderManager({ productModel: model, productModels: [model], frontCanvas: canvas, backCanvas: null });
+
+    fireEvent.click(screen.getByRole("button", { name: "Guardar proyecto" }));
+    const projectButton = await screen.findByRole("button", { name: "Mi diseño" });
+    const key = "anathel:provisional-product-projects:plate-standard:v1";
+    const savedProjects = JSON.parse(localStorage.getItem(key));
+    expect(savedProjects).toHaveLength(1);
+    expect(savedProjects[0].production.products).toEqual({});
+    expect(savedProjects[0].canvas.surfaces.top.objects[0]).toMatchObject({
+      privateAssetPath: "projects/plate/image.png",
+      src: "private-asset:projects/plate/image.png",
+    });
+    expect(saveDesignProject).not.toHaveBeenCalled();
+
+    fireEvent.click(projectButton);
+    await waitFor(() => {
+      expect(JSON.parse(localStorage.getItem("neon-stitch-designer:plate-standard:top")))
+        .toEqual([{
+          text: "PLATO",
+          privateAssetPath: "projects/plate/image.png",
+          src: "private-asset:projects/plate/image.png",
+        }]);
+    });
+    expect(getDesignProject).not.toHaveBeenCalled();
   });
 });

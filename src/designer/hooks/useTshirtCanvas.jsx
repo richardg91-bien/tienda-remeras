@@ -6,6 +6,7 @@ import { useCanvas } from "./useCanvas.jsx";
 import canvasStorageManager from "../utils/canvasStorageManager.js";
 import { hydrateProjectCanvas } from "../utils/designerApi.js";
 import { adaptCanvasToSurface } from "../utils/surfaceUtils.js";
+import { bindImageTransforms, IMAGE_TRANSFORM_PROPERTIES } from "../utils/imageTransformUtils.js";
 
 export const useTshirtCanvas = ({
   view,
@@ -29,6 +30,7 @@ export const useTshirtCanvas = ({
       backgroundColor: CANVAS_CONFIG.backgroundColor,
       preserveObjectStacking: true,
     });
+    const unbindImageTransforms = bindImageTransforms(canvas);
 
     // Registra en el contexto
     if (view === "front") setFrontCanvas(canvas);
@@ -59,9 +61,9 @@ export const useTshirtCanvas = ({
       const save = () => canvasStorageManager.saveProductCanvasObjects(
         productRef,
         surfaceId,
-        canvas.getObjects().map((object) => object.toObject(["assetId", "privateAssetPath"])),
+        canvas.getObjects().map((object) => object.toObject(IMAGE_TRANSFORM_PROPERTIES)),
       );
-      ["object:modified", "object:added", "object:removed"].forEach((event) => canvas.on(event, save));
+      ["object:modified", "object:added", "object:removed", "text:changed"].forEach((event) => canvas.on(event, save));
       if (copiedSource) save();
     };
     restore().catch((error) => {
@@ -70,6 +72,7 @@ export const useTshirtCanvas = ({
 
     return () => {
       disposed = true;
+      unbindImageTransforms();
       canvas.dispose();
       setSelectedObject(null);
       if (view === "front") setFrontCanvas(null);

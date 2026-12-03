@@ -47,6 +47,60 @@ afterEach(() => {
 });
 
 describe("Cloudflare private asset library", () => {
+  it("shows all Vintage Comic images and adds the original public asset to the active surface", async () => {
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({ persistence: "d1+r2" }),
+      })
+      .mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({ assets: [], pagination: { total: 0 } }),
+      });
+    vi.stubGlobal("fetch", fetchMock);
+    render(<AssetLibrary manualSync={sync} />);
+
+    fireEvent.click(await screen.findByRole("button", { name: /Vintage Comic/ }));
+    await waitFor(() => {
+      expect(screen.getAllByRole("img", { name: /diseno-\d{3}\.(jpg|gif)/ })).toHaveLength(59);
+    });
+    fireEvent.click(screen.getByRole("button", { name: /diseno-001\.jpg/ }));
+
+    await waitFor(() => expect(canvas.add).toHaveBeenCalledOnce());
+    expect(fromURL).toHaveBeenCalledWith("/vintage%20comic/diseno-001.jpg", { crossOrigin: "anonymous" });
+    expect(getPrivateDesignAssetUrl).not.toHaveBeenCalled();
+    expect(listPrivateDesignAssets).not.toHaveBeenCalled();
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(fetchMock.mock.calls[1][0]).toMatch(/\/api\/assets\?.*category=vintage-comic/);
+  });
+
+  it("uses the existing R2 catalog URL when Vintage Comic records are registered", async () => {
+    const signedUrl = "https://api.example/api/private-assets/file?path=catalog/design.jpg&expires=123&sig=signature";
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({ persistence: "d1+r2" }),
+      })
+      .mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({
+          assets: [{ id: "asset-id", name: "diseno-001.jpg", url: signedUrl }],
+          pagination: { total: 1 },
+        }),
+      });
+    vi.stubGlobal("fetch", fetchMock);
+    render(<AssetLibrary manualSync={sync} />);
+
+    fireEvent.click(await screen.findByRole("button", { name: /Vintage Comic/ }));
+    await screen.findByRole("img", { name: "diseno-001.jpg" });
+    fireEvent.click(screen.getByRole("button", { name: /diseno-001\.jpg/ }));
+
+    await waitFor(() => expect(canvas.add).toHaveBeenCalledOnce());
+    expect(fromURL).toHaveBeenCalledWith(signedUrl, { crossOrigin: "anonymous" });
+    expect(getPrivateDesignAssetUrl).not.toHaveBeenCalled();
+    expect(fetchMock.mock.calls[1][0]).toMatch(/\/api\/assets\?.*category=vintage-comic/);
+  });
+
   it("uses the existing private R2 route and loads the signed image into the active surface", async () => {
     localStorage.setItem("accessToken", "synthetic-local-token");
     const fetchMock = vi.fn().mockResolvedValue({

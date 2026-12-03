@@ -8,6 +8,7 @@ import canvasStorageManager from "../utils/canvasStorageManager.js";
 import AssetLibrary from "./AssetLibrary.jsx";
 import ProjectManager from "./ProjectManager.jsx";
 import { uploadPrivateDesignAsset } from "../utils/designerApi.js";
+import { captureOriginalImageScale, constrainImageToCanvas, isFabricImage } from "../utils/imageTransformUtils.js";
 import {
   DEFAULT_TEXT_CONFIG,
   TSHIRT_COLOR_CODES, FONT_OPTIONS,
@@ -33,6 +34,15 @@ export default function DesignTools({
   productModel,
   onProjectLoad,
   cartEnabled = true,
+  activeCanvasOverride,
+  activeCanvasKey,
+  patternCanvases = {},
+  garmentDesignerConfig,
+  onGarmentDesignerLoad,
+  printGuideSettings,
+  onPrintGuideLoad,
+  fabricFinish = "cotton",
+  onFabricFinishChange,
 }) {
   const [activeTab, setActiveTab]        = useState(initialTab === "library" ? "library" : "tools");
   const [addedOk, setAddedOk]            = useState(false);
@@ -54,26 +64,60 @@ export default function DesignTools({
 
   const dispatch    = useDispatch();
   const tshirtColor = useSelector((s) => s.designer.tshirtColor);
-  const { activeCanvas, selectedObject, setSelectedObject } = useCanvas();
+  const canvasContext = useCanvas();
+  const activeCanvas = activeCanvasOverride === undefined
+    ? canvasContext.activeCanvas
+    : activeCanvasOverride;
+  const { selectedObject, setSelectedObject } = canvasContext;
 
   const [textProps, setTextProps] = useState({
     text: "", color: "#1f2937", font: "arial", fontSize: 20,
   });
 
+  useEffect(() => {
+    if (!activeCanvas || !selectedObject) return undefined;
+    const refreshTransformValue = () => setTextProps((current) => ({ ...current }));
+    activeCanvas.on("object:modified", refreshTransformValue);
+    return () => activeCanvas.off("object:modified", refreshTransformValue);
+  }, [activeCanvas, selectedObject]);
+
   // ── Acciones sobre el canvas ──────────────────────────
   const addText = () => {
     if (!activeCanvas) return;
+    const fontSize = Math.min(DEFAULT_TEXT_CONFIG.fontSize, activeCanvas.height * 0.4);
+    const width = Math.min(200, activeCanvas.width * 0.8);
     const text = new fabric.Textbox("Tu texto aquí", {
       ...DEFAULT_TEXT_CONFIG,
       left: activeCanvas.width  / 2,
       top:  activeCanvas.height / 2,
-      width: 200,
+      width,
+      fontSize,
     });
     activeCanvas.add(text);
     activeCanvas.setActiveObject(text);
     activeCanvas.renderAll();
-    manualSync?.();
-    setTextProps({ text: "Tu texto aquí", color: DEFAULT_TEXT_CONFIG.fill, font: "arial", fontSize: 20 });
+    manualSync?.(activeCanvasKey);
+    setTextProps({ text: "Tu texto aquí", color: DEFAULT_TEXT_CONFIG.fill, font: "arial", fontSize });
+  };
+
+  const addShape = (shape) => {
+    if (!activeCanvas) return;
+    const size = Math.min(90, activeCanvas.width * 0.55, activeCanvas.height * 0.55);
+    const options = {
+      left: activeCanvas.width / 2 - size / 2,
+      top: activeCanvas.height / 2 - size / 2,
+      fill: "#a3d635",
+      opacity: 0.7,
+      stroke: "#526b18",
+      strokeWidth: 2,
+    };
+    const object = shape === "circle"
+      ? new fabric.Circle({ ...options, radius: size / 2 })
+      : new fabric.Rect({ ...options, width: size, height: size, rx: 6, ry: 6 });
+    activeCanvas.add(object);
+    activeCanvas.setActiveObject(object);
+    activeCanvas.renderAll();
+    manualSync?.(activeCanvasKey);
   };
 
   const addUploadedImage = async (event) => {
@@ -120,11 +164,14 @@ export default function DesignTools({
         left: (activeCanvas.width - image.getScaledWidth()) / 2,
         top: (activeCanvas.height - image.getScaledHeight()) / 2,
         ...(privateAssetPath ? { privateAssetPath } : {}),
+        originalScaleX: scale,
+        originalScaleY: scale,
+        lockScalingFlip: true,
       });
       activeCanvas.add(image);
       activeCanvas.setActiveObject(image);
       activeCanvas.renderAll();
-      manualSync?.();
+      manualSync?.(activeCanvasKey);
     } catch (error) {
       setUploadMessage(`No se pudo agregar la imagen: ${error.message}`);
     } finally {
@@ -142,8 +189,8 @@ export default function DesignTools({
   };
 
   const clearAll = () => {
-    // Limpia AMBOS canvas (frente y dorso), no solo el activo
-    [frontCanvas, backCanvas].forEach((c) => {
+    const canvases = new Set([frontCanvas, backCanvas, ...Object.values(patternCanvases)]);
+    canvases.forEach((c) => {
       if (!c) return;
       c.discardActiveObject();
       // remove() en lugar de clear(): dispara object:removed → guarda [] en storage
@@ -154,11 +201,15 @@ export default function DesignTools({
     surfaces.forEach((surface) => {
       canvasStorageManager.clearProductCanvasObjects(productRef, surface.id);
     });
+    Object.keys(patternCanvases).forEach((pieceId) => {
+      canvasStorageManager.clearProductCanvasObjects(productRef, `pattern-${pieceId}`);
+    });
     if (productRef === "tee-classic") canvasStorageManager.clearCanvasStorage("all");
-    // Sincroniza el 3D de ambas caras con los canvas vacíos
+    // Sincroniza las superficies heredadas y las piezas del patrón.
     setTimeout(() => {
       manualSync?.("front");
       manualSync?.("back");
+      Object.keys(patternCanvases).forEach((pieceId) => manualSync?.(pieceId));
     }, 60);
   };
 
@@ -168,7 +219,52 @@ export default function DesignTools({
     const prop = key === "color" ? "fill" : key === "font" ? "fontFamily" : key;
     selectedObject.set(prop, value);
     activeCanvas.renderAll();
-    manualSync?.();
+    activeCanvas.fire("object:modified", { target: selectedObject });
+    manualSync?.(activeCanvasKey);
+  };
+
+  const updateTransform = (key, value) => {
+    if (!selectedObject || !activeCanvas) return;
+    const numericValue = Number(value);
+    if (!Number.isFinite(numericValue)) return;
+    if (key === "scale") {
+      if (isFabricImage(selectedObject)) {
+        captureOriginalImageScale(selectedObject);
+        const scale = Math.max(0.05, Math.min(5, numericValue / 100));
+        selectedObject.set({
+          scaleX: selectedObject.originalScaleX * scale,
+          scaleY: selectedObject.originalScaleY * scale,
+        });
+      } else {
+        const scale = Math.max(0.05, Math.min(5, numericValue / 100));
+        selectedObject.set({ scaleX: scale, scaleY: scale });
+      }
+      selectedObject.setCoords?.();
+      if (isFabricImage(selectedObject)) constrainImageToCanvas(activeCanvas, selectedObject);
+    } else {
+      selectedObject.set("angle", Math.max(-180, Math.min(180, numericValue)));
+    }
+    activeCanvas.renderAll();
+    activeCanvas.fire("object:modified", { target: selectedObject });
+    setTextProps((current) => ({ ...current }));
+    manualSync?.(activeCanvasKey);
+  };
+
+  const adjustImageScale = (factor) => {
+    if (!isFabricImage(selectedObject)) return;
+    const current = Math.max(selectedObject.scaleX / (selectedObject.originalScaleX || selectedObject.scaleX || 1), 0.05);
+    updateTransform("scale", Math.round(Math.max(0.05, Math.min(5, current * factor)) * 100));
+  };
+
+  const resetImageScale = () => {
+    if (!isFabricImage(selectedObject)) return;
+    captureOriginalImageScale(selectedObject);
+    selectedObject.set({ scaleX: selectedObject.originalScaleX, scaleY: selectedObject.originalScaleY });
+    selectedObject.setCoords?.();
+    constrainImageToCanvas(activeCanvas, selectedObject);
+    activeCanvas?.renderAll();
+    activeCanvas?.fire("object:modified", { target: selectedObject });
+    manualSync?.(activeCanvasKey);
   };
 
   const isTextSelected = selectedObject?.type === "textbox";
@@ -204,6 +300,8 @@ export default function DesignTools({
               </p>
               <div className="flex flex-col gap-2">
                 <ToolBtn icon="title" label="Agregar texto" onClick={addText} />
+                <ToolBtn icon="crop_square" label="Agregar rectángulo" onClick={() => addShape("rectangle")} />
+                <ToolBtn icon="circle" label="Agregar círculo" onClick={() => addShape("circle")} />
                 <input
                   ref={fileInputRef}
                   type="file"
@@ -263,6 +361,21 @@ export default function DesignTools({
                   </button>
                 ))}
               </div>
+              <label className="mt-3 block text-[10px] font-bold text-gray-500">
+                Acabado visual
+                <select
+                  aria-label="Acabado visual de la tela"
+                  value={fabricFinish}
+                  onChange={(event) => onFabricFinishChange?.(event.target.value)}
+                  className="mt-1 w-full rounded-xl border border-white/10 bg-zinc-900 px-3 py-2 text-xs text-white"
+                >
+                  <option value="cotton">Jersey mate</option>
+                  <option value="sports">Jersey liso</option>
+                </select>
+                <span className="mt-1 block font-normal text-gray-600">
+                  Ajuste visual de rugosidad; no identifica composición ni material de fabricación.
+                </span>
+              </label>
             </div>
             )}
 
@@ -306,6 +419,50 @@ export default function DesignTools({
               </div>
             )}
 
+            {selectedObject && (
+              <div className="border-t border-white/10 pt-3">
+                <p className="mb-2 text-[10px] font-black uppercase tracking-[0.25em] text-secondary">
+                  Tamaño y rotación
+                </p>
+                <div className="grid grid-cols-2 gap-2">
+                  <label className="text-[10px] text-gray-500">
+                    {isFabricImage(selectedObject) ? "Tamaño sobre original (%)" : "Escala (%)"}
+                    <input
+                      aria-label={isFabricImage(selectedObject) ? "Tamaño de imagen en porcentaje" : "Escala del objeto en porcentaje"}
+                      type="number"
+                      min="5"
+                      max="500"
+                      value={Math.round((selectedObject.scaleX || 1) * 100 / (isFabricImage(selectedObject) ? (selectedObject.originalScaleX || selectedObject.scaleX || 1) : 1))}
+                      onChange={(event) => updateTransform("scale", event.target.value)}
+                      className="mt-1 w-full rounded-xl border border-white/10 bg-zinc-900 px-2 py-2 text-white"
+                    />
+                  </label>
+                  <label className="text-[10px] text-gray-500">
+                    Rotación (°)
+                    <input
+                      aria-label="Rotación del objeto en grados"
+                      type="number"
+                      min="-180"
+                      max="180"
+                      value={Math.round(selectedObject.angle || 0)}
+                      onChange={(event) => updateTransform("rotation", event.target.value)}
+                      className="mt-1 w-full rounded-xl border border-white/10 bg-zinc-900 px-2 py-2 text-white"
+                    />
+                  </label>
+                </div>
+                {isFabricImage(selectedObject) && (
+                  <div className="mt-2 flex gap-2">
+                    <button type="button" aria-label="Achicar imagen" onClick={() => adjustImageScale(0.9)}
+                      className="flex-1 rounded-lg border border-white/10 px-3 py-2 text-sm font-bold text-white hover:bg-white/5">−</button>
+                    <button type="button" aria-label="Agrandar imagen" onClick={() => adjustImageScale(1.1)}
+                      className="flex-1 rounded-lg border border-white/10 px-3 py-2 text-sm font-bold text-white hover:bg-white/5">+</button>
+                    <button type="button" aria-label="Restaurar tamaño original" onClick={resetImageScale}
+                      className="flex-1 rounded-lg border border-white/10 px-2 py-2 text-[10px] font-bold text-white hover:bg-white/5">Original</button>
+                  </div>
+                )}
+              </div>
+            )}
+
             {/* Acciones */}
             <div className="border-t border-white/10 pt-3 mt-auto">
               <p className="text-[10px] font-black uppercase tracking-[0.25em] text-tertiary mb-2">
@@ -326,7 +483,7 @@ export default function DesignTools({
         {/* ── Pestaña: Biblioteca ── */}
         {currentTab === "library" && (
           <div className="flex-1 overflow-hidden">
-            <AssetLibrary manualSync={manualSync} />
+            <AssetLibrary manualSync={manualSync} activeCanvasOverride={activeCanvas} />
           </div>
         )}
 
@@ -340,6 +497,11 @@ export default function DesignTools({
               productModels={productModels}
               productModel={productModel}
               onProjectLoad={onProjectLoad}
+              patternCanvases={patternCanvases}
+              garmentDesignerConfig={garmentDesignerConfig}
+              onGarmentDesignerLoad={onGarmentDesignerLoad}
+              printGuideSettings={printGuideSettings}
+              onPrintGuideLoad={onPrintGuideLoad}
             />
           </div>
         )}
