@@ -4,6 +4,7 @@ import {
   convertLength,
   formatLength,
   getProductionSize,
+  getPrintableSurfaceBounds,
   getProductSurfaces,
   getSurfaceCanvasSize,
   getSurfacePhysicalDimensions,
@@ -59,6 +60,29 @@ describe("surfaceUtils", () => {
     expect(getSurfaceCanvasSize(provisionalSurface, "aluminum-rect-20x30-provisional"))
       .toEqual({ width: 333, height: 500 });
     expect(getSurfacePhysicalDimensions(provisionalSurface)).toBeNull();
+  });
+
+  it("derives the printable plate bounds from the parametric 3D surface", () => {
+    expect(getPrintableSurfaceBounds("circle", 500, 500)).toMatchObject({
+      shape: "circle",
+      width: 415.38461538461536,
+      height: 415.38461538461536,
+      x: 42.30769230769232,
+      y: 42.30769230769232,
+    });
+    expect(getPrintableSurfaceBounds("square", 500, 500)).toMatchObject({
+      shape: "square",
+      width: 468,
+      height: 468,
+      x: 16,
+      y: 16,
+    });
+    const rectangle = getPrintableSurfaceBounds("rectangle", 450, 300);
+    expect(rectangle.shape).toBe("rectangle");
+    expect(rectangle.width).toBeCloseTo(426.7741935483871);
+    expect(rectangle.height).toBeCloseTo(277.14285714285717);
+    expect(rectangle.x).toBeCloseTo(11.612903225806463);
+    expect(rectangle.y).toBeCloseTo(11.428571428571416);
   });
 
   it("scales and centers artwork when adapting it to another surface", () => {

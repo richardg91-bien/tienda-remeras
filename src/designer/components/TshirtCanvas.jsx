@@ -65,13 +65,17 @@ const TshirtCanvas = ({
     surfaceId,
     width,
     height,
+    surfaceShape: surface?.shape,
     initialDesign,
     onLoadError,
   });
   const isTshirt = productRef === "tee-classic";
   const isProvisionalAluminum = model?.id === "aluminum-rect-20x30-provisional";
   const isProvisionalCatalogModel = Boolean(model?.provisional && !isProvisionalAluminum);
-  const isCircular = Boolean(surface?.diameterMm);
+  const isCircular = surface?.shape
+    ? surface.shape === "circle"
+    : Boolean(surface?.diameterMm);
+  const isSpecialShape = surface?.shape === "special";
   const { frontCanvas, backCanvas } = useCanvas() || {};
   const activeFabricCanvas = view === "back" ? backCanvas : frontCanvas;
   const physicalDimensions = getSurfacePhysicalDimensions(surface);
@@ -633,11 +637,15 @@ const TshirtCanvas = ({
       )}
       <div
         ref={frameRef}
+        data-testid="printable-surface-frame"
         className="relative overflow-hidden border border-slate-400 bg-slate-100 shadow-inner"
         style={{
           width: width * displayScale,
           height: height * displayScale,
           borderRadius: isCircular ? "50%" : "12px",
+          clipPath: isSpecialShape
+            ? "polygon(8% 25%, 24% 6%, 52% 10%, 78% 4%, 94% 28%, 88% 62%, 70% 88%, 42% 94%, 16% 82%, 4% 58%)"
+            : undefined,
         }}
       >
         <div

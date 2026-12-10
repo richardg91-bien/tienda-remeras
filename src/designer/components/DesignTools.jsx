@@ -5,7 +5,7 @@ import * as fabric from "fabric";
 import { setTshirtColor } from "../store/designerSlice.js";
 import { useCanvas } from "../hooks/useCanvas.jsx";
 import canvasStorageManager from "../utils/canvasStorageManager.js";
-import AssetLibrary from "./AssetLibrary.jsx";
+import DesignLibrary from "./DesignLibrary.jsx";
 import ProjectManager from "./ProjectManager.jsx";
 import { uploadPrivateDesignAsset } from "../utils/designerApi.js";
 import { captureOriginalImageScale, constrainImageToCanvas, isFabricImage } from "../utils/imageTransformUtils.js";
@@ -271,7 +271,7 @@ export default function DesignTools({
 
   return (
     <>
-      <div className="designer-tools flex flex-col h-full gap-3">
+      <div className="designer-tools flex h-[calc(60dvh-48px)] min-h-0 flex-col gap-3 overflow-hidden md:h-full">
 
         {/* ── Selector de pestañas ── */}
         <div className="flex gap-1 glass-panel rounded-xl p-1 flex-shrink-0">
@@ -482,8 +482,8 @@ export default function DesignTools({
 
         {/* ── Pestaña: Biblioteca ── */}
         {currentTab === "library" && (
-          <div className="flex-1 overflow-hidden">
-            <AssetLibrary manualSync={manualSync} activeCanvasOverride={activeCanvas} />
+          <div className="min-h-0 flex-1 overflow-hidden">
+            <DesignLibrary manualSync={manualSync} activeCanvasOverride={activeCanvas} />
           </div>
         )}
 

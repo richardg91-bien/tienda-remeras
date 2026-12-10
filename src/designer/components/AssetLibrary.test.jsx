@@ -64,12 +64,12 @@ describe("Cloudflare private asset library", () => {
     await waitFor(() => {
       expect(screen.getAllByRole("img", { name: /diseno-\d{3}\.(jpg|gif)/ })).toHaveLength(59);
     });
-    fireEvent.click(screen.getByRole("button", { name: /diseno-001\.jpg/ }));
+    fireEvent.click(screen.getByRole("button", { name: "Abrir diseno-001.jpg" }));
+    expect(await screen.findByRole("dialog", { name: "Vista ampliada de diseno-001.jpg" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Usar diseño" }).disabled).toBe(true);
+    expect(screen.getByText("Licencia: Licencia no informada")).toBeTruthy();
+    expect(canvas.add).not.toHaveBeenCalled();
 
-    await waitFor(() => expect(canvas.add).toHaveBeenCalledOnce());
-    expect(fromURL).toHaveBeenCalledWith("/vintage%20comic/diseno-001.jpg", { crossOrigin: "anonymous" });
-    expect(getPrivateDesignAssetUrl).not.toHaveBeenCalled();
-    expect(listPrivateDesignAssets).not.toHaveBeenCalled();
     expect(fetchMock).toHaveBeenCalledTimes(2);
     expect(fetchMock.mock.calls[1][0]).toMatch(/\/api\/assets\?.*category=vintage-comic/);
   });
@@ -84,7 +84,7 @@ describe("Cloudflare private asset library", () => {
       .mockResolvedValueOnce({
         ok: true,
         json: async () => ({
-          assets: [{ id: "asset-id", name: "diseno-001.jpg", url: signedUrl }],
+          assets: [{ id: "asset-id", name: "diseno-001.jpg", url: signedUrl, license_status: "own" }],
           pagination: { total: 1 },
         }),
       });
@@ -93,7 +93,9 @@ describe("Cloudflare private asset library", () => {
 
     fireEvent.click(await screen.findByRole("button", { name: /Vintage Comic/ }));
     await screen.findByRole("img", { name: "diseno-001.jpg" });
-    fireEvent.click(screen.getByRole("button", { name: /diseno-001\.jpg/ }));
+    fireEvent.click(screen.getByRole("button", { name: "Abrir diseno-001.jpg" }));
+    await screen.findByRole("dialog", { name: "Vista ampliada de diseno-001.jpg" });
+    fireEvent.click(screen.getByRole("button", { name: "Usar diseño" }));
 
     await waitFor(() => expect(canvas.add).toHaveBeenCalledOnce());
     expect(fromURL).toHaveBeenCalledWith(signedUrl, { crossOrigin: "anonymous" });
@@ -116,7 +118,9 @@ describe("Cloudflare private asset library", () => {
     expect(fetchMock.mock.calls.some(([url]) => /\/api\/assets(?:\?|\/|$)/.test(url))).toBe(false);
 
     fireEvent.click(screen.getByRole("button", { name: /Mis archivos/ }));
-    fireEvent.click(await screen.findByRole("button", { name: /image\.png/ }));
+    fireEvent.click(await screen.findByRole("button", { name: "Abrir image.png" }));
+    await screen.findByRole("dialog", { name: "Vista ampliada de image.png" });
+    fireEvent.click(screen.getByRole("button", { name: "Usar diseño" }));
     await waitFor(() => expect(canvas.add).toHaveBeenCalledOnce());
     expect(getPrivateDesignAssetUrl).toHaveBeenCalledWith("user/project/image.png");
     expect(fromURL).toHaveBeenCalledWith(expect.stringContaining("signed=1"), { crossOrigin: "anonymous" });

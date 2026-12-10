@@ -252,8 +252,6 @@ describe("TshirtCanvas print guides", () => {
         surface={{
           id: "face",
           label: "Cara frontal",
-          widthMm: 200,
-          heightMm: 300,
           physicalDimensionsVerified: false,
           designAspectRatio: 2 / 3,
         }}
@@ -277,7 +275,7 @@ describe("TshirtCanvas print guides", () => {
         surface={{
           id: "top",
           label: "Cara superior",
-          diameterMm: 180,
+          shape: "circle",
           designAspectRatio: 1,
           physicalDimensionsVerified: false,
           geometryVerified: false,
@@ -290,6 +288,36 @@ describe("TshirtCanvas print guides", () => {
     expect(screen.queryByLabelText("Dimensiones físicas de la superficie imprimible")).toBeNull();
     const canvas = container.querySelector("canvas");
     expect(canvas.width).toBe(canvas.height);
-    expect(canvas.parentElement.parentElement.style.borderRadius).toBe("50%");
+    expect(container.querySelector('[data-testid="printable-surface-frame"]').style.borderRadius).toBe("50%");
+  });
+
+  it("renders square and rectangular plate references with distinct shapes without physical dimensions", () => {
+    const { container, rerender } = render(
+      <TshirtCanvas
+        view="front"
+        model={{ id: "plate-square-standard", provisional: true, provisionalProductKind: "plate" }}
+        surface={{ id: "top", label: "Cara superior", shape: "square", designAspectRatio: 1, physicalDimensionsVerified: false }}
+      />,
+    );
+    expect(container.querySelector("canvas").width).toBe(container.querySelector("canvas").height);
+    expect(container.querySelector('[data-testid="printable-surface-frame"]').style.borderRadius).toBe("12px");
+
+    rerender(
+      <TshirtCanvas
+        view="front"
+        model={{ id: "plate-rectangular-standard", provisional: true, provisionalProductKind: "plate" }}
+        surface={{ id: "top", label: "Cara superior", shape: "rectangle", designAspectRatio: 3 / 2, physicalDimensionsVerified: false }}
+      />,
+    );
+    expect(container.querySelector("canvas").width / container.querySelector("canvas").height).toBeCloseTo(1.5, 2);
+
+    rerender(
+      <TshirtCanvas
+        view="front"
+        model={{ id: "plate-special-standard", provisional: true, provisionalProductKind: "plate" }}
+        surface={{ id: "top", label: "Cara superior", shape: "special", designAspectRatio: 1.2, physicalDimensionsVerified: false }}
+      />,
+    );
+    expect(container.querySelector('[data-testid="printable-surface-frame"]').style.clipPath).toContain("polygon");
   });
 });

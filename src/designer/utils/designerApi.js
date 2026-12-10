@@ -105,9 +105,56 @@ export async function listPrivateDesignAssets() {
   return data.assets || [];
 }
 
-export async function listProductModels() {
-  const data = await readResponse(await fetch(apiUrl("/api/products/models")));
+export async function listDesignLibraryAssets(filters = {}) {
+  const params = new URLSearchParams();
+  for (const key of ["category", "subcategory", "search"]) {
+    if (filters[key]) params.set(key, filters[key]);
+  }
+  if (filters.favoritesOnly) params.set("favorites", "true");
+  const query = params.size ? `?${params}` : "";
+  const data = await readResponse(await authenticatedFetch(apiUrl(`/api/design-library${query}`)));
+  return data.assets || [];
+}
+
+export async function uploadDesignLibraryAsset(file, classification) {
+  const formData = new FormData();
+  formData.append("image", file);
+  formData.append("name", classification.name || file.name);
+  formData.append("category", classification.category);
+  formData.append("subcategory", classification.subcategory || "");
+  formData.append("tags", (classification.tags || []).join(","));
+  formData.append("licenseStatus", classification.licenseStatus);
+  formData.append("provenance", classification.provenance || "");
+  const data = await readResponse(await authenticatedFetch(apiUrl("/api/design-library"), {
+    method: "POST",
+    body: formData,
+  }));
+  return data.asset;
+}
+
+export async function setDesignLibraryFavorite(id, favorite) {
+  return readResponse(await authenticatedFetch(apiUrl(`/api/design-library/${encodeURIComponent(id)}`), {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ favorite }),
+  }));
+}
+
+export async function listProductModels({ includeDrafts = false } = {}) {
+  const query = includeDrafts ? "?includeDrafts=true" : "";
+  const data = await readResponse(await fetch(apiUrl(`/api/products/models${query}`)));
   return data.models || [];
+}
+
+export function splitProductModelsByCatalogStatus(models) {
+  const operational = [];
+  const informational = [];
+  for (const model of Array.isArray(models) ? models : []) {
+    const active = Number(model.active) === 1;
+    if (active && model.catalog_status === "production_enabled") operational.push(model);
+    else if (!active && ["draft", "verified"].includes(model.catalog_status)) informational.push(model);
+  }
+  return { operational, informational };
 }
 
 export async function getPrivateDesignAssetUrl(path) {

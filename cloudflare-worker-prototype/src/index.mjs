@@ -5,6 +5,7 @@ import {
   normalizeTags,
 } from "./assets-designs-utils.mjs";
 import { calculateShippingCents, canTransitionOrder, canTransitionPayment, orderStatusForPayment, priceToCents } from "./commerce-utils.mjs";
+import { DESIGN_LIBRARY_CATEGORIES, DESIGN_LICENSE_STATUSES } from "../../src/data/designLibraryCategories.js";
 
 const ACCESS_TTL_SECONDS = 15 * 60;
 const REFRESH_TTL_SECONDS = 30 * 24 * 60 * 60;
@@ -357,16 +358,77 @@ function projectRecord(row) {
 
 async function loadProductModel(env, productRef) {
   const row = await env.DB.prepare(`
-    SELECT id, category, name, variant_schema, print_surfaces, production_template
-    FROM product_models WHERE id = ? AND active = 1
+    SELECT id, category, name, variant_schema, print_surfaces, production_template, active,
+      catalog_status, dimension_evidence, dimensions_verified_at, dimensions_verified_by,
+      production_enabled_at, production_enabled_by
+    FROM product_models WHERE id = ?
   `).bind(productRef).first();
   if (!row) throw new ApiError(400, "El producto seleccionado no existe o no está activo.", "invalid_product");
+  assertProductModelState(row);
+  if (Number(row.active) !== 1 || row.catalog_status !== "production_enabled") {
+    throw new ApiError(400, "El producto seleccionado no existe o no está activo.", "invalid_product");
+  }
   return {
     ...row,
     variant_schema: parseJson(row.variant_schema, {}),
     print_surfaces: parseJson(row.print_surfaces, []),
     production_template: parseJson(row.production_template, {}),
   };
+}
+
+function productModelSurfacesAreVerified(value) {
+  const surfaces = parseJson(value, []);
+  return Array.isArray(surfaces) && surfaces.length > 0 && surfaces.every((surface) => {
+    if (surface?.physicalDimensionsVerified !== true) return false;
+    const diameter = Number(surface.diameterMm);
+    const width = Number(surface.widthMm) || diameter;
+    const height = Number(surface.heightMm) || diameter;
+    return Number.isFinite(width) && width > 0 && Number.isFinite(height) && height > 0;
+  });
+}
+
+function productModelEvidenceIsPresent(value) {
+  const evidence = parseJson(value, null);
+  return Boolean(evidence && typeof evidence === "object" && !Array.isArray(evidence)
+    && String(evidence.source || "").trim() && String(evidence.reference || "").trim());
+}
+
+function productModelStateIsConsistent(row) {
+  const active = Number(row.active);
+  const verified = productModelEvidenceIsPresent(row.dimension_evidence)
+    && Boolean(row.dimensions_verified_at) && Boolean(row.dimensions_verified_by)
+    && productModelSurfacesAreVerified(row.print_surfaces);
+  if (row.catalog_status === "draft") {
+    return active === 0 && !row.dimensions_verified_at && !row.dimensions_verified_by
+      && !row.production_enabled_at && !row.production_enabled_by;
+  }
+  if (row.catalog_status === "verified") {
+    return active === 0 && verified && !row.production_enabled_at && !row.production_enabled_by;
+  }
+  if (row.catalog_status === "production_enabled") {
+    return active === 1 && verified && Boolean(row.production_enabled_at) && Boolean(row.production_enabled_by);
+  }
+  return false;
+}
+
+function assertProductModelState(row) {
+  if (!productModelStateIsConsistent(row)) {
+    throw new ApiError(503, "El estado del modelo de catálogo no es coherente.", "product_model_state_invalid");
+  }
+}
+
+function productModelRecord(row, { includeDrafts = false } = {}) {
+  const isDraft = row.catalog_status === "draft";
+  const isProductionEnabled = row.catalog_status === "production_enabled";
+  const record = {
+    id: row.id,
+    category: row.category,
+    name: row.name,
+    variant_schema: isDraft ? {} : parseJson(row.variant_schema, {}),
+    print_surfaces: isDraft ? [] : parseJson(row.print_surfaces, []),
+    production_template: isProductionEnabled ? parseJson(row.production_template, {}) : {},
+  };
+  return includeDrafts ? { ...record, active: Number(row.active), catalog_status: row.catalog_status } : record;
 }
 
 function collectPrivateAssetPaths(value, paths = new Set()) {
@@ -397,7 +459,12 @@ async function ensureProjectAssets(env, userId, projectId, canvas) {
   const paths = collectPrivateAssetPaths(canvas);
   for (const path of paths) {
     if (!expectedR2Key(path, userId, projectId)) {
-      throw new ApiError(403, "La imagen no pertenece a este usuario y proyecto.", "private_asset_forbidden");
+      const libraryTable = await env.DB.prepare("SELECT 1 AS available FROM sqlite_master WHERE type = 'table' AND name = 'design_library_assets'").first();
+      const libraryAsset = libraryTable
+        ? await env.DB.prepare("SELECT * FROM design_library_assets WHERE object_key = ? AND owner_id = ?").bind(path, userId).first()
+        : null;
+      if (!libraryAsset) throw new ApiError(403, "La imagen no pertenece a este usuario y proyecto.", "private_asset_forbidden");
+      await assertUsableDesignLibraryAsset(env, libraryAsset);
     }
     if (!(await env.PRIVATE_ASSETS.head(path))) {
       throw new ApiError(400, "No se encontró una imagen privada referenciada por el diseño.", "private_asset_missing");
@@ -587,6 +654,188 @@ async function uploadPrivateAsset(request, env, userId) {
   return json({ asset: { path: key, name: image.name || "image", mimeType: image.type.toLowerCase(), bytes: image.size, url: signedUrl, expiresIn: SIGNED_ASSET_TTL_SECONDS } }, 201);
 }
 
+function designLibraryCategoryIsValid(category, subcategory) {
+  const selected = DESIGN_LIBRARY_CATEGORIES.find((item) => item.value === category);
+  return Boolean(selected && selected.subcategories.includes(subcategory));
+}
+
+function designLibraryTags(value) {
+  try { return normalizeTags(value, { maxItems: 30, maxLength: 40 }); }
+  catch { throw new ApiError(422, "Revisá las etiquetas (máximo 30 de hasta 40 caracteres).", "invalid_design_tags"); }
+}
+
+async function assertUsableDesignLibraryAsset(env, asset) {
+  const hashPattern = /^[a-f0-9]{64}$/;
+  const image = await env.PRIVATE_ASSETS.head(asset.object_key);
+  if (!asset.object_key.startsWith(`${asset.owner_id}/`)
+      || image?.customMetadata?.ownerId !== asset.owner_id) {
+    throw new ApiError(403, "La imagen no pertenece al propietario del diseño.", "private_asset_forbidden");
+  }
+  if (asset.license_status === "own") {
+    if (asset.license_evidence_type === "owner_attestation"
+        && asset.license_verified_by === asset.owner_id
+        && asset.license_verified_at
+        && hashPattern.test(asset.license_evidence_sha256 || "")
+        && image.customMetadata.sha256 === asset.license_evidence_sha256) return;
+  }
+  if (asset.license_status === "commercial_authorized"
+      && asset.license_evidence_type === "commercial_license"
+      && asset.license_evidence_key === `license-evidence/${asset.owner_id}/${asset.id}.pdf`
+      && hashPattern.test(asset.license_evidence_sha256 || "")
+      && asset.license_verified_at && asset.license_verified_by) {
+    const verifier = await env.DB.prepare("SELECT role FROM users WHERE id = ?").bind(asset.license_verified_by).first();
+    if (verifier?.role === "admin") {
+      const evidence = await env.PRIVATE_ASSETS.get(asset.license_evidence_key);
+      if (evidence && await digestBytesHex(new Uint8Array(await new Response(evidence.body).arrayBuffer())) === asset.license_evidence_sha256) return;
+    }
+  }
+  throw new ApiError(403, "La licencia del diseño no está verificada para su uso.", "design_license_not_usable");
+}
+
+async function storeLicenseEvidence(form, env, ownerId, assetId) {
+  const evidence = form.get("licenseEvidence");
+  if (!(evidence instanceof File) || !evidence.size) {
+    throw new ApiError(422, "Se requiere el documento de licencia para su verificación.", "license_evidence_required");
+  }
+  if (evidence.size > 2 * 1024 * 1024 || evidence.type.toLowerCase() !== "application/pdf") {
+    throw new ApiError(415, "La evidencia debe ser un PDF de hasta 2 MB.", "invalid_license_evidence");
+  }
+  const bytes = new Uint8Array(await evidence.arrayBuffer());
+  if (new TextDecoder().decode(bytes.slice(0, 5)) !== "%PDF-") {
+    throw new ApiError(415, "El contenido de la evidencia no es un PDF válido.", "invalid_license_evidence");
+  }
+  const key = `license-evidence/${ownerId}/${assetId}.pdf`;
+  const sha256 = await digestBytesHex(bytes);
+  await env.PRIVATE_ASSETS.put(key, bytes, {
+    httpMetadata: { contentType: "application/pdf", cacheControl: "private, no-store" },
+    customMetadata: { ownerId, recordType: "design-license-evidence", sha256 },
+  });
+  return { key, sha256 };
+}
+
+async function uploadDesignLibraryAsset(request, env, userId) {
+  const declaredLength = Number(request.headers.get("content-length") || 0);
+  if (declaredLength > MAX_IMAGE_BYTES + 64 * 1024) throw new ApiError(413, "La imagen supera el límite de 8 MB.", "image_too_large");
+  let form;
+  try { form = await request.formData(); }
+  catch { throw new ApiError(400, "Formulario de imagen inválido.", "invalid_multipart"); }
+  const image = form.get("image");
+  const name = String(form.get("name") || image?.name || "").trim().slice(0, 160);
+  const category = String(form.get("category") || "");
+  const subcategory = String(form.get("subcategory") || "");
+  const requestedLicenseStatus = String(form.get("licenseStatus") || "pending");
+  const licenseStatus = requestedLicenseStatus === "commercial_authorized" ? "pending_verification" : requestedLicenseStatus;
+  const provenance = String(form.get("provenance") || "").trim().slice(0, 500);
+  if (!(image instanceof File) || !image.size) throw new ApiError(400, "Se requiere una imagen.", "image_required");
+  if (image.size > MAX_IMAGE_BYTES) throw new ApiError(413, "La imagen supera el límite de 8 MB.", "image_too_large");
+  if (!name || !designLibraryCategoryIsValid(category, subcategory)) throw new ApiError(422, "Elegí un nombre, categoría y subcategoría válidos.", "invalid_design_classification");
+  if (!new Set([...DESIGN_LICENSE_STATUSES.map((status) => status.value), "pending_verification"]).has(requestedLicenseStatus)) {
+    throw new ApiError(422, "Estado de licencia inválido.", "invalid_design_license");
+  }
+  const extension = imageExtension(image);
+  if (!extension) throw new ApiError(415, "Formato no permitido. Usá PNG, JPEG, WebP o SVG.", "unsupported_image_type");
+  const bytes = new Uint8Array(await image.arrayBuffer());
+  if (!imageSignatureIsValid(bytes, image.type.toLowerCase())) throw new ApiError(415, "El contenido no coincide con el formato de imagen declarado.", "invalid_image_signature");
+  const tags = designLibraryTags(form.get("tags") || "");
+  const id = crypto.randomUUID();
+  const libraryFolder = crypto.randomUUID();
+  const objectKey = `${userId}/${libraryFolder}/${id}.${extension}`;
+  const now = new Date().toISOString();
+  const usableOwn = licenseStatus === "own";
+  const evidenceHash = usableOwn ? await digestBytesHex(bytes) : null;
+  const licenseEvidence = requestedLicenseStatus === "commercial_authorized"
+    ? await storeLicenseEvidence(form, env, userId, id) : null;
+  await env.PRIVATE_ASSETS.put(objectKey, bytes, {
+    httpMetadata: { contentType: image.type.toLowerCase(), cacheControl: "private, no-store" },
+    customMetadata: { ownerId: userId, projectId: libraryFolder, name, ...(evidenceHash ? { sha256: evidenceHash } : {}) },
+  });
+  try {
+    await env.DB.prepare(`INSERT INTO design_library_assets
+      (id, owner_id, name, category, subcategory, tags, format, object_key, created_at, provenance, license_status, bytes,
+       license_evidence_key, license_evidence_sha256, license_evidence_type, license_verified_at, license_verified_by)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+      .bind(id, userId, name, category, subcategory, JSON.stringify(tags), extension, objectKey, now, provenance, licenseStatus, image.size,
+        licenseEvidence?.key || null, licenseEvidence?.sha256 || evidenceHash,
+        usableOwn ? "owner_attestation" : null, usableOwn ? now : null, usableOwn ? userId : null).run();
+  } catch (error) {
+    await env.PRIVATE_ASSETS.delete(objectKey);
+    if (licenseEvidence) await env.PRIVATE_ASSETS.delete(licenseEvidence.key);
+    throw error;
+  }
+  const asset = await env.DB.prepare("SELECT * FROM design_library_assets WHERE id = ? AND owner_id = ?")
+    .bind(id, userId).first();
+  return json({ asset: { ...asset, tags, url: usableOwn ? await signAssetUrl(request, env, objectKey) : null } }, 201);
+}
+
+async function listDesignLibraryAssets(request, env, userId, url) {
+  const category = url.searchParams.get("category") || "";
+  const subcategory = url.searchParams.get("subcategory") || "";
+  const search = (url.searchParams.get("search") || "").trim().slice(0, 100).toLowerCase();
+  const favoritesOnly = url.searchParams.get("favorites") === "true";
+  const clauses = ["owner_id = ?"];
+  const values = [userId];
+  if (category) { clauses.push("category = ?"); values.push(category); }
+  if (subcategory) { clauses.push("subcategory = ?"); values.push(subcategory); }
+  if (favoritesOnly) clauses.push("favorite = 1");
+  if (search) {
+    clauses.push("(lower(name) LIKE ? OR EXISTS (SELECT 1 FROM json_each(design_library_assets.tags) WHERE lower(value) LIKE ?))");
+    values.push(`%${search}%`, `%${search}%`);
+  }
+  const rows = await env.DB.prepare(`SELECT * FROM design_library_assets WHERE ${clauses.join(" AND ")} ORDER BY favorite DESC, created_at DESC`)
+    .bind(...values).all();
+  const assets = await Promise.all((rows.results || []).map(async (row) => ({
+    ...row,
+    tags: parseJson(row.tags, []),
+    url: await assertUsableDesignLibraryAsset(env, row).then(() => signAssetUrl(request, env, row.object_key)).catch(() => null),
+  })));
+  return json({ assets });
+}
+
+async function verifyDesignLibraryLicense(request, env, user, assetId) {
+  if (user.role !== "admin") throw new ApiError(403, "Solo un administrador puede verificar licencias.", "admin_required");
+  if (!UUID_PATTERN.test(assetId)) throw new ApiError(404, "Diseño no encontrado.", "design_not_found");
+  const asset = await env.DB.prepare("SELECT * FROM design_library_assets WHERE id = ?").bind(assetId).first();
+  if (!asset) throw new ApiError(404, "Diseño no encontrado.", "design_not_found");
+  const evidenceKey = `license-evidence/${asset.owner_id}/${asset.id}.pdf`;
+  const evidence = await env.PRIVATE_ASSETS.get(evidenceKey);
+  if (!evidence) throw new ApiError(422, "No hay evidencia de licencia disponible.", "license_evidence_required");
+  const bytes = new Uint8Array(await new Response(evidence.body).arrayBuffer());
+  const sha256 = await digestBytesHex(bytes);
+  if (evidence.customMetadata?.ownerId !== asset.owner_id
+      || evidence.customMetadata?.recordType !== "design-license-evidence"
+      || evidence.customMetadata?.sha256 !== sha256) {
+    throw new ApiError(422, "La evidencia de licencia no superó la validación de integridad.", "invalid_license_evidence");
+  }
+  const now = new Date().toISOString();
+  await env.DB.prepare(`UPDATE design_library_assets SET license_status = 'commercial_authorized',
+    license_evidence_key = ?, license_evidence_sha256 = ?, license_evidence_type = 'commercial_license',
+    license_verified_at = ?, license_verified_by = ? WHERE id = ?`)
+    .bind(evidenceKey, sha256, now, user.id, asset.id).run();
+  const updated = await env.DB.prepare("SELECT * FROM design_library_assets WHERE id = ?").bind(asset.id).first();
+  await assertUsableDesignLibraryAsset(env, updated);
+  return json({ verified: true, license_status: "commercial_authorized" });
+}
+
+async function updateDesignLibraryAsset(request, env, userId, assetId) {
+  if (!UUID_PATTERN.test(assetId)) throw new ApiError(404, "Diseño no encontrado.", "design_not_found");
+  const body = await readJson(request);
+  if (typeof body.favorite !== "boolean") throw new ApiError(422, "Indicá el estado del favorito.", "invalid_favorite");
+  const result = await env.DB.prepare("UPDATE design_library_assets SET favorite = ? WHERE id = ? AND owner_id = ?")
+    .bind(body.favorite ? 1 : 0, assetId, userId).run();
+  if (!result.meta?.changes) throw new ApiError(404, "Diseño no encontrado.", "design_not_found");
+  return json({ favorite: body.favorite });
+}
+
+async function designLibraryRoute(request, env, user, url) {
+  if (request.method === "POST" && url.pathname === "/api/design-library") return uploadDesignLibraryAsset(request, env, user.id);
+  if (request.method === "GET" && url.pathname === "/api/design-library") return listDesignLibraryAssets(request, env, user.id, url);
+  const verifyMatch = /^\/api\/design-library\/([^/]+)\/verify-license$/.exec(url.pathname);
+  if (request.method === "POST" && verifyMatch) return verifyDesignLibraryLicense(request, env, user, decodeURIComponent(verifyMatch[1]));
+  const favoriteMatch = /^\/api\/design-library\/([^/]+)$/.exec(url.pathname);
+  if (request.method === "PUT" && favoriteMatch) return updateDesignLibraryAsset(request, env, user.id, decodeURIComponent(favoriteMatch[1]));
+  throw new ApiError(404, "Ruta no encontrada.", "not_found");
+}
+
 async function listPrivateAssets(request, env, userId) {
   const url = new URL(request.url);
   const projectId = String(url.searchParams.get("projectId") || "");
@@ -618,6 +867,11 @@ async function listPrivateAssets(request, env, userId) {
     if (!stored
         || stored.customMetadata?.ownerId !== userId
         || stored.customMetadata?.projectId !== objectProjectId) return null;
+    const libraryAsset = await env.DB.prepare("SELECT * FROM design_library_assets WHERE object_key = ?").bind(object.key).first();
+    if (libraryAsset) {
+      try { await assertUsableDesignLibraryAsset(env, libraryAsset); }
+      catch { return null; }
+    }
     return {
       path: object.key,
       name: stored.customMetadata?.name || object.key.split("/").pop(),
@@ -654,8 +908,14 @@ async function getPrivateAssetUrl(request, env, userId) {
   const segments = path.split("/");
   if (UUID_PATTERN.test(segments[0])) {
     if (segments[0] !== userId) throw new ApiError(403, "Acceso denegado.", "private_asset_forbidden");
-    const project = await env.DB.prepare("SELECT owner_id FROM design_projects WHERE id = ?").bind(segments[1]).first();
-    if (project && project.owner_id !== userId) throw new ApiError(403, "Acceso denegado.", "private_asset_forbidden");
+    const libraryAsset = await env.DB.prepare("SELECT * FROM design_library_assets WHERE object_key = ?").bind(path).first();
+    if (libraryAsset) {
+      if (libraryAsset.owner_id !== userId) throw new ApiError(404, "Archivo no encontrado.", "asset_not_found");
+      await assertUsableDesignLibraryAsset(env, libraryAsset);
+    } else {
+      const project = await env.DB.prepare("SELECT owner_id FROM design_projects WHERE id = ?").bind(segments[1]).first();
+      if (project && project.owner_id !== userId) throw new ApiError(403, "Acceso denegado.", "private_asset_forbidden");
+    }
   } else if (segments[0] === "avatars") {
     if (segments[1] !== userId) throw new ApiError(404, "Archivo no encontrado.", "asset_not_found");
     const avatar = await env.DB.prepare("SELECT avatar_url FROM users WHERE id=?").bind(userId).first();
@@ -689,6 +949,11 @@ async function serveSignedAsset(request, env) {
     valid = await crypto.subtle.verify("HMAC", await hmacKey(env.ASSET_URL_SECRET), decodeBase64Url(signature), encoder.encode(`${path}\n${expires}`));
   } catch {}
   if (!valid) throw new ApiError(403, "URL temporal inválida o vencida.", "invalid_signed_url");
+  if (path.startsWith("license-evidence/")) throw new ApiError(404, "Archivo no encontrado.", "asset_not_found");
+  if (UUID_PATTERN.test(path.split("/")[0])) {
+    const libraryAsset = await env.DB.prepare("SELECT * FROM design_library_assets WHERE object_key = ?").bind(path).first();
+    if (libraryAsset) await assertUsableDesignLibraryAsset(env, libraryAsset);
+  }
   const object = await env.PRIVATE_ASSETS.get(path);
   if (!object) throw new ApiError(404, "Archivo no encontrado.", "asset_not_found");
   const headers = new Headers({
@@ -1213,31 +1478,34 @@ async function projectRoute(request, env, user, url) {
   throw new ApiError(405, "Método no permitido.", "method_not_allowed");
 }
 
-async function productModels(env) {
+async function productModels(request, env) {
+  const includeDrafts = new URL(request.url).searchParams.get("includeDrafts") === "true";
   const { results } = await env.DB.prepare(`
-    SELECT id, category, name, variant_schema, print_surfaces, production_template
-    FROM product_models WHERE active = 1 ORDER BY category, name
+    SELECT id, category, name, variant_schema, print_surfaces, production_template, active,
+      catalog_status, dimension_evidence, dimensions_verified_at, dimensions_verified_by,
+      production_enabled_at, production_enabled_by
+    FROM product_models ${includeDrafts ? "" : "WHERE active = 1"} ORDER BY category, name
   `).all();
-  return json({ models: (results || []).map((row) => ({
-    ...row,
-    variant_schema: parseJson(row.variant_schema, {}),
-    print_surfaces: parseJson(row.print_surfaces, []),
-    production_template: parseJson(row.production_template, {}),
-  })) });
+  const rows = results || [];
+  rows.forEach(assertProductModelState);
+  const models = rows.filter((row) => includeDrafts || row.catalog_status === "production_enabled")
+    .map((row) => productModelRecord(row, { includeDrafts }));
+  return json({ models });
 }
 
 async function productModel(env, id) {
   const row = await env.DB.prepare(`
-    SELECT id, category, name, variant_schema, print_surfaces, production_template
-    FROM product_models WHERE id = ? AND active = 1
+    SELECT id, category, name, variant_schema, print_surfaces, production_template, active,
+      catalog_status, dimension_evidence, dimensions_verified_at, dimensions_verified_by,
+      production_enabled_at, production_enabled_by
+    FROM product_models WHERE id = ?
   `).bind(id).first();
   if (!row) throw new ApiError(404, "Modelo de producto no encontrado.", "product_not_found");
-  return json({ model: {
-    ...row,
-    variant_schema: parseJson(row.variant_schema, {}),
-    print_surfaces: parseJson(row.print_surfaces, []),
-    production_template: parseJson(row.production_template, {}),
-  } });
+  assertProductModelState(row);
+  if (Number(row.active) !== 1 || row.catalog_status !== "production_enabled") {
+    throw new ApiError(404, "Modelo de producto no encontrado.", "product_not_found");
+  }
+  return json({ model: productModelRecord(row) });
 }
 
 function orderResponse(row) {
@@ -1451,7 +1719,7 @@ async function fetchHandler(request, env) {
     if (!origin || !allowedOrigin(request, env)) throw new ApiError(403, "Origen no autorizado.", "origin_forbidden");
     return refresh(request, env);
   }
-  if (request.method === "GET" && url.pathname === "/api/products/models") return productModels(env);
+  if (request.method === "GET" && url.pathname === "/api/products/models") return productModels(request, env);
   const productModelMatch = /^\/api\/products\/models\/([^/]+)$/.exec(url.pathname);
   if (request.method === "GET" && productModelMatch) return productModel(env, decodeURIComponent(productModelMatch[1]));
 
@@ -1484,6 +1752,11 @@ async function fetchHandler(request, env) {
   if (url.pathname === "/api/designs" || url.pathname.startsWith("/api/designs/")) {
     const user = await optionalAuthenticatedUser(request, env);
     return designsRoute(request, env, user, url);
+  }
+
+  if (url.pathname === "/api/design-library" || url.pathname.startsWith("/api/design-library/")) {
+    const user = await authenticatedUser(request, env);
+    return designLibraryRoute(request, env, user, url);
   }
 
   if (url.pathname.startsWith("/api/projects") || url.pathname.startsWith("/api/private-assets")) {

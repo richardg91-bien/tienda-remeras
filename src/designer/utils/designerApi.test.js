@@ -4,11 +4,16 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   getDesignProject,
   hydrateProjectCanvas,
+  listDesignLibraryAssets,
+  listProductModels,
   listDesignProjects,
   listPrivateDesignAssets,
   saveDesignProject,
   serializeCanvasObjectsForProject,
   serializeCanvasForProject,
+  setDesignLibraryFavorite,
+  splitProductModelsByCatalogStatus,
+  uploadDesignLibraryAsset,
   uploadPrivateDesignAsset,
 } from "./designerApi.js";
 
@@ -257,5 +262,88 @@ describe("project API integration", () => {
     expect(fetchMock.mock.calls[0][0]).toBe("/api/private-assets?scope=all");
     expect(fetchMock.mock.calls[0][1].headers.Authorization).toMatch(/^Bearer /);
     expect(localStorage.getItem(`designerDraftProjectId:${testUserId}`)).toBeNull();
+  });
+});
+
+describe("design library API", () => {
+  it("filters the authenticated library and updates a favorite", async () => {
+    localStorage.setItem("accessToken", accessTokenFor(testUserId));
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce({ ok: true, json: async () => ({ assets: [{ id: "design-1" }] }) })
+      .mockResolvedValueOnce({ ok: true, json: async () => ({ favorite: true }) });
+    vi.stubGlobal("fetch", fetchMock);
+
+    await expect(listDesignLibraryAssets({ category: "cristianos", subcategory: "Salmos", search: "esperanza", favoritesOnly: true }))
+      .resolves.toEqual([{ id: "design-1" }]);
+    await expect(setDesignLibraryFavorite("design-1", true)).resolves.toEqual({ favorite: true });
+
+    expect(fetchMock.mock.calls[0][0]).toBe("http://localhost:8787/api/design-library?category=cristianos&subcategory=Salmos&search=esperanza&favorites=true");
+    expect(fetchMock.mock.calls[0][1].headers.Authorization).toMatch(/^Bearer /);
+    expect(fetchMock.mock.calls[1][0]).toBe("http://localhost:8787/api/design-library/design-1");
+    expect(fetchMock.mock.calls[1][1].method).toBe("PUT");
+    expect(fetchMock.mock.calls[1][1].body).toBe(JSON.stringify({ favorite: true }));
+  });
+
+  it("uploads a classified private design without overriding multipart headers", async () => {
+    localStorage.setItem("accessToken", accessTokenFor(testUserId));
+    const file = new File(["synthetic image"], "jesus.png", { type: "image/png" });
+    const fetchMock = vi.fn().mockResolvedValue({ ok: true, json: async () => ({ asset: { id: "design-1" } }) });
+    vi.stubGlobal("fetch", fetchMock);
+
+    await expect(uploadDesignLibraryAsset(file, {
+      category: "cristianos", subcategory: "Jesús y Cristo", tags: ["dtf"], licenseStatus: "own", provenance: "Archivo propio",
+    })).resolves.toEqual({ id: "design-1" });
+
+    const [url, options] = fetchMock.mock.calls[0];
+    expect(url).toBe("http://localhost:8787/api/design-library");
+    expect(options.method).toBe("POST");
+    expect(options.headers.Authorization).toMatch(/^Bearer /);
+    expect(options.headers).not.toHaveProperty("Content-Type");
+    expect(options.body.get("image")).toBe(file);
+    expect(options.body.get("category")).toBe("cristianos");
+    expect(options.body.get("subcategory")).toBe("Jesús y Cristo");
+    expect(options.body.get("tags")).toBe("dtf");
+    expect(options.body.get("licenseStatus")).toBe("own");
+  });
+});
+
+describe("product model catalog API", () => {
+  it("requests draft visibility only when explicitly requested", async () => {
+    vi.stubEnv("VITE_BACKEND_URL", "http://127.0.0.1:8787");
+    const fetchMock = vi.fn(async () => ({ ok: true, json: async () => ({ models: [] }) }));
+    vi.stubGlobal("fetch", fetchMock);
+
+    await expect(listProductModels()).resolves.toEqual([]);
+    await expect(listProductModels({ includeDrafts: true })).resolves.toEqual([]);
+
+    expect(fetchMock.mock.calls.map(([url]) => url)).toEqual([
+      "http://127.0.0.1:8787/api/products/models",
+      "http://127.0.0.1:8787/api/products/models?includeDrafts=true",
+    ]);
+  });
+
+  it("keeps inactive drafts and verified models out of the operational list", () => {
+    const models = [
+      { id: "draft", active: 0, catalog_status: "draft" },
+      { id: "verified", active: 0, catalog_status: "verified" },
+      { id: "enabled", active: 1, catalog_status: "production_enabled" },
+      { id: "inconsistent", active: 1, catalog_status: "draft" },
+      { id: "unknown", active: 0, catalog_status: "unknown" },
+    ];
+
+    expect(splitProductModelsByCatalogStatus(models)).toEqual({
+      operational: [models[2]],
+      informational: [models[0], models[1]],
+    });
+  });
+
+  it("leaves the editor without API models when the catalog contains only drafts", () => {
+    const result = splitProductModelsByCatalogStatus([
+      { id: "tee-classic", active: 0, catalog_status: "draft" },
+      { id: "mug-standard", active: 0, catalog_status: "verified" },
+    ]);
+
+    expect(result.operational).toEqual([]);
+    expect(result.informational).toHaveLength(2);
   });
 });

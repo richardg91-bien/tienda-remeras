@@ -6,6 +6,7 @@ import { useCanvas } from "./useCanvas.jsx";
 import canvasStorageManager from "../utils/canvasStorageManager.js";
 import { hydrateProjectCanvas } from "../utils/designerApi.js";
 import { adaptCanvasToSurface } from "../utils/surfaceUtils.js";
+import { getPrintableSurfaceBounds } from "../utils/surfaceUtils.js";
 import { bindImageTransforms, IMAGE_TRANSFORM_PROPERTIES } from "../utils/imageTransformUtils.js";
 
 export const useTshirtCanvas = ({
@@ -14,6 +15,7 @@ export const useTshirtCanvas = ({
   surfaceId = view,
   width = CANVAS_CONFIG.width,
   height = CANVAS_CONFIG.height,
+  surfaceShape = "rectangle",
   initialDesign,
   onLoadError,
 }) => {
@@ -30,6 +32,44 @@ export const useTshirtCanvas = ({
       backgroundColor: CANVAS_CONFIG.backgroundColor,
       preserveObjectStacking: true,
     });
+    const printableBounds = getPrintableSurfaceBounds(surfaceShape, width, height);
+    if (surfaceShape === "circle") {
+      canvas.clipPath = new fabric.Circle({
+        radius: printableBounds.width / 2,
+        left: printableBounds.x + printableBounds.width / 2,
+        top: printableBounds.y + printableBounds.height / 2,
+        originX: "center",
+        originY: "center",
+        absolutePositioned: true,
+      });
+    } else if (surfaceShape === "square" || surfaceShape === "rectangle") {
+      canvas.clipPath = new fabric.Rect({
+        left: printableBounds.x,
+        top: printableBounds.y,
+        width: printableBounds.width,
+        height: printableBounds.height,
+        originX: "left",
+        originY: "top",
+        absolutePositioned: true,
+      });
+    } else if (surfaceShape === "special") {
+      canvas.clipPath = new fabric.Polygon([
+        { x: width * 0.08, y: height * 0.25 },
+        { x: width * 0.24, y: height * 0.06 },
+        { x: width * 0.52, y: height * 0.10 },
+        { x: width * 0.78, y: height * 0.04 },
+        { x: width * 0.94, y: height * 0.28 },
+        { x: width * 0.88, y: height * 0.62 },
+        { x: width * 0.70, y: height * 0.88 },
+        { x: width * 0.42, y: height * 0.94 },
+        { x: width * 0.16, y: height * 0.82 },
+        { x: width * 0.04, y: height * 0.58 },
+      ], {
+        originX: "left",
+        originY: "top",
+        absolutePositioned: true,
+      });
+    }
     const unbindImageTransforms = bindImageTransforms(canvas);
 
     // Registra en el contexto
@@ -78,7 +118,7 @@ export const useTshirtCanvas = ({
       if (view === "front") setFrontCanvas(null);
       else                  setBackCanvas(null);
     };
-  }, [view, productRef, surfaceId, width, height, initialDesign, onLoadError, setBackCanvas, setFrontCanvas, setSelectedObject]);
+  }, [view, productRef, surfaceId, width, height, surfaceShape, initialDesign, onLoadError, setBackCanvas, setFrontCanvas, setSelectedObject]);
 
   return { canvasRef, tshirtColor };
 };

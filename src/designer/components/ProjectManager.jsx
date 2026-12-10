@@ -353,7 +353,7 @@ export default function ProjectManager({
       )}
       {isProvisionalProduct && (
         <p className="rounded-xl border border-amber-300 bg-amber-50 p-3 leading-relaxed text-amber-950">
-          Los proyectos de este modelo se guardan solo en este dispositivo. La exportación de producción está deshabilitada hasta validar dimensiones y geometría con el fabricante.
+          {productModel?.demoOnly ? "DEMO LOCAL: " : ""}Los proyectos de este modelo se guardan solo en este dispositivo. La exportación de producción está deshabilitada hasta validar dimensiones y geometría con el fabricante.
         </p>
       )}
       {error && <p role="alert" className="rounded-xl bg-red-50 p-3 text-red-700">{error}</p>}

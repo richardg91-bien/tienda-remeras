@@ -19,13 +19,19 @@ import { useCanvasTextureSync }      from "../designer/hooks/useCanvasTextureSyn
 import { usePatternTextureSync }     from "../designer/hooks/usePatternTextureSync.jsx";
 import { TshirtModel }               from "../designer/components/TshirtModel.jsx";
 import UniversalProductModel         from "../designer/components/UniversalProductModel.jsx";
+import {
+  CapProductModel,
+  PlateProductModel,
+} from "../designer/components/ProductModelPreview.jsx";
+import { getProductPreviewKind } from "../designer/utils/productModelPreviewUtils.js";
 import TshirtCanvas                  from "../designer/components/TshirtCanvas.jsx";
 import PatternEditor                 from "../designer/components/PatternEditor.jsx";
 import DesignTools                   from "../designer/components/DesignTools.jsx";
+import InformationalProductModels   from "../designer/components/InformationalProductModels.jsx";
 import SizeSelectorModal             from "../designer/components/SizeSelectorModal.jsx";
 import { TSHIRT_TYPES }              from "../designer/constants/designConstants.js";
 import { TSHIRT_PATTERN }             from "../designer/constants/garmentPatterns.js";
-import { listProductModels } from "../designer/utils/designerApi.js";
+import { listProductModels, splitProductModelsByCatalogStatus } from "../designer/utils/designerApi.js";
 import { IMAGE_TRANSFORM_PROPERTIES } from "../designer/utils/imageTransformUtils.js";
 import { getProductSurfaces }         from "../designer/utils/surfaceUtils.js";
 import StudioOnboarding              from "../components/StudioOnboarding.jsx";
@@ -39,8 +45,6 @@ const PROVISIONAL_ALUMINUM_MODEL = {
   print_surfaces: [{
     id: "face",
     label: "Cara frontal · referencia visual 2:3",
-    widthMm: 200,
-    heightMm: 300,
     physicalDimensionsVerified: false,
     designAspectRatio: 2 / 3,
     geometryVerified: false,
@@ -48,8 +52,7 @@ const PROVISIONAL_ALUMINUM_MODEL = {
   }],
 };
 
-// Local mirror of the already-declared plate-standard surface in the catalog
-// migration. Its seeded diameter is kept as unverified reference data only.
+// Local visual fallback only. Physical dimensions remain unknown.
 const PROVISIONAL_PLATE_FALLBACK = {
   id: "plate-standard",
   name: "Plato estándar — PROVISIONAL",
@@ -61,14 +64,67 @@ const PROVISIONAL_PLATE_FALLBACK = {
   print_surfaces: [{
     id: "top",
     label: "Cara superior · referencia visual",
-    diameterMm: 180,
+    shape: "circle",
     designAspectRatio: 1,
     physicalDimensionsVerified: false,
     geometryVerified: false,
   }],
 };
 
-const FALLBACK_PRODUCT_MODELS = [{
+const PROVISIONAL_CAP_FALLBACK = {
+  id: "cap-standard",
+  name: "Gorra de béisbol — PROVISIONAL",
+  category: "accesorios",
+  uiCategory: "gorras",
+  provisional: true,
+  productionEnabled: false,
+  geometryVerified: true,
+  modelAsset: "/3models/red-baseball-cap.glb",
+  print_surfaces: [{
+    id: "front-panel",
+    label: "Panel frontal",
+    designAspectRatio: 11 / 8,
+    physicalDimensionsVerified: false,
+    geometryVerified: true,
+  }],
+};
+
+const PROVISIONAL_PLATE_VARIANTS = [
+  {
+    ...PROVISIONAL_PLATE_FALLBACK,
+    id: "plate-square-standard",
+    name: "Plato cuadrado — PROVISIONAL",
+    geometryShape: "square",
+    print_surfaces: [{
+      ...PROVISIONAL_PLATE_FALLBACK.print_surfaces[0],
+      shape: "square",
+    }],
+  },
+  {
+    ...PROVISIONAL_PLATE_FALLBACK,
+    id: "plate-rectangular-standard",
+    name: "Plato rectangular — PROVISIONAL",
+    geometryShape: "rectangle",
+    print_surfaces: [{
+      ...PROVISIONAL_PLATE_FALLBACK.print_surfaces[0],
+      shape: "rectangle",
+      designAspectRatio: 3 / 2,
+    }],
+  },
+  {
+    ...PROVISIONAL_PLATE_FALLBACK,
+    id: "plate-special-standard",
+    name: "Plato de forma especial — PROVISIONAL",
+    geometryShape: "special",
+    print_surfaces: [{
+      ...PROVISIONAL_PLATE_FALLBACK.print_surfaces[0],
+      shape: "special",
+      designAspectRatio: 1.2,
+    }],
+  },
+];
+
+const FALLBACK_PRODUCT_MODELS = ([{
   id: "tee-classic",
   name: "Remera clásica",
   category: "textil",
@@ -76,7 +132,12 @@ const FALLBACK_PRODUCT_MODELS = [{
     { id: "front", label: "Frente" },
     { id: "back", label: "Espalda" },
   ],
-}, PROVISIONAL_ALUMINUM_MODEL, PROVISIONAL_PLATE_FALLBACK];
+}, PROVISIONAL_ALUMINUM_MODEL, PROVISIONAL_PLATE_FALLBACK, ...PROVISIONAL_PLATE_VARIANTS, PROVISIONAL_CAP_FALLBACK]).map((model) => ({
+  ...model,
+  demoOnly: true,
+  provisional: true,
+  productionEnabled: false,
+}));
 
 function withProvisionalAluminumModel(models) {
   return [
@@ -97,6 +158,7 @@ function markProvisionalPlateModel(model) {
     uiCategory: "platos",
     print_surfaces: surfaces.map((surface) => ({
       ...surface,
+      shape: surface.shape || model.geometryShape || "circle",
       physicalDimensionsVerified: false,
       geometryVerified: false,
       ...(surface.diameterMm ? { designAspectRatio: 1 } : {}),
@@ -149,36 +211,52 @@ function ProductPreview({
   tshirtColor,
   frontTexture,
   backTexture,
-  selectedTexture,
   pieceTextures,
   fabricFinish,
   onViewChange,
 }) {
   const isTshirt = model?.id === "tee-classic";
+  const previewKind = getProductPreviewKind(model);
+
+  if (!isTshirt && previewKind) {
+    return (
+      <Canvas camera={{ position: [0, 0.35, previewKind === "cap" ? 3.3 : 3.8], fov: 45 }}>
+        <ambientLight intensity={1.1} />
+        <directionalLight position={[4, 6, 5]} intensity={1.4} />
+        <directionalLight position={[-4, 2, -3]} intensity={0.55} />
+        <OrbitControls enableZoom minDistance={2.2} maxDistance={8} target={[0, 0, 0]} />
+        <Suspense fallback={null}>
+          {previewKind === "plate"
+            ? <PlateProductModel model={model} designTexture={frontTexture} />
+            : <CapProductModel designTexture={frontTexture} />}
+        </Suspense>
+      </Canvas>
+    );
+  }
+
+  if (!isTshirt) {
+    return (
+      <div className="flex h-full w-full items-center justify-center bg-white p-4 sm:p-8">
+        <UniversalProductModel model={model} />
+      </div>
+    );
+  }
 
   return (
-    <Canvas camera={{ position: [0, 0.25, isTshirt ? 8 : 4.2], fov: isTshirt ? 45 : 48 }}>
+    <Canvas camera={{ position: [0, 0.25, 8], fov: 45 }}>
       <ambientLight intensity={0.75} />
       <directionalLight position={[5, 5, 5]} intensity={1.1} />
       <directionalLight position={[-5, 2, -3]} intensity={0.45} color="#fff4e6" />
       <OrbitControls enableZoom minDistance={2.2} maxDistance={12} />
       <Suspense fallback={null}>
-        {isTshirt ? (
-          <TshirtModel
-            tshirtColor={tshirtColor}
-            designTexture={frontTexture}
-            designTextureBack={backTexture}
-            pieceTextures={pieceTextures}
-            fabricFinish={fabricFinish}
-            onViewChange={onViewChange}
-          />
-        ) : (
-          <UniversalProductModel
-            model={model}
-            designTexture={selectedTexture}
-            productColor={model?.variant_schema?.colors?.length ? tshirtColor : undefined}
-          />
-        )}
+        <TshirtModel
+          tshirtColor={tshirtColor}
+          designTexture={frontTexture}
+          designTextureBack={backTexture}
+          pieceTextures={pieceTextures}
+          fabricFinish={fabricFinish}
+          onViewChange={onViewChange}
+        />
       </Suspense>
     </Canvas>
   );
@@ -244,6 +322,7 @@ function DesignerContent() {
   const selectedSurfaceId = useSelector((s) => s.designer.selectedSurfaceId);
   const { frontCanvas, backCanvas, setSelectedObject } = useCanvas();
   const [productModels, setProductModels] = useState(FALLBACK_PRODUCT_MODELS);
+  const [informationalModels, setInformationalModels] = useState([]);
   const [usingFallbackModels, setUsingFallbackModels] = useState(true);
   const [modelsError, setModelsError] = useState("");
   const [sourceDesign, setSourceDesign] = useState(null);
@@ -286,11 +365,22 @@ function DesignerContent() {
 
   useEffect(() => {
     let active = true;
-    listProductModels()
+    listProductModels({ includeDrafts: true })
       .then((models) => {
         if (!active) return;
-        if (!models.length) throw new Error("La API no devolvió modelos activos.");
-        const availableModels = withProvisionalCatalogModels(models);
+        const { operational, informational } = splitProductModelsByCatalogStatus(models);
+        setInformationalModels(informational);
+        if (!operational.length) {
+          setProductModels(FALLBACK_PRODUCT_MODELS);
+          setUsingFallbackModels(true);
+          setModelsError(
+            informational.length
+              ? `No hay modelos activos habilitados. ${informational.length} modelo(s) del catálogo siguen como borradores.`
+              : "No hay modelos activos habilitados.",
+          );
+          return;
+        }
+        const availableModels = withProvisionalCatalogModels(operational);
         setProductModels(availableModels);
         setUsingFallbackModels(false);
         setModelsError("");
@@ -307,6 +397,7 @@ function DesignerContent() {
       })
       .catch((error) => {
         if (active) {
+          setInformationalModels([]);
           setUsingFallbackModels(true);
           setModelsError(`No se pudieron cargar los modelos del catálogo: ${error.message}`);
         }
@@ -316,14 +407,14 @@ function DesignerContent() {
 
   const productModel = productModels.find((model) => model.id === selectedProductRef) || productModels[0];
   const productModelGroups = getProductModelGroups(productModels);
+  const enabledCatalogModels = productModels.filter((model) => Number(model.active) === 1
+    && model.catalog_status === "production_enabled");
   const surfaces = getProductSurfaces(productModel);
   const selectedSurface = surfaces.find((surface) => surface.id === selectedSurfaceId) || surfaces[0];
-  const surfaceIndex = Math.max(0, surfaces.indexOf(selectedSurface));
   const isTshirt = productModel?.id === "tee-classic";
   const { designTextureFront, designTextureBack, manualTriggerSync } =
     useCanvasTextureSync({ frontCanvas, backCanvas });
   const { pieceTextures, manualSyncPiece, textureErrors } = usePatternTextureSync(patternCanvases);
-  const selectedTexture = surfaceIndex === 1 ? designTextureBack : designTextureFront;
   const colorOptions = getProductColorOptions(productModel);
   const isPatternMode = viewMode === "pattern";
   const isSplitMode = viewMode === "split";
@@ -586,7 +677,6 @@ function DesignerContent() {
           tshirtColor={tshirtColor}
           frontTexture={isPatternTextureActive ? pieceTextures.front || designTextureFront : designTextureFront}
           backTexture={isPatternTextureActive ? pieceTextures.back || designTextureBack : designTextureBack}
-          selectedTexture={selectedTexture}
           pieceTextures={isPatternTextureActive ? pieceTextures : {}}
           fabricFinish={fabricFinish}
           onViewChange={handleViewChange}
@@ -613,7 +703,7 @@ function DesignerContent() {
   };
 
   return (
-    <div className="designer-studio h-[calc(100dvh-144px)] bg-background md:h-[calc(100dvh-64px)]">
+    <div className="designer-studio h-[calc(100dvh-144px)] bg-background pt-16 md:h-[calc(100dvh-64px)]">
 
       {/* ══════════════════════════════════════
           DESKTOP
@@ -637,7 +727,11 @@ function DesignerContent() {
                 {productModelGroups.map((group) => (
                   <optgroup key={group.label} label={group.label}>
                     {group.models.map((model) => (
-                      <option key={model.id} value={model.id}>{model.name}</option>
+                      <option key={model.id} value={model.id}>
+                        {model.name}{usingFallbackModels
+                          ? " · DEMO LOCAL"
+                          : model.catalog_status === "production_enabled" ? " · Habilitado para producción" : ""}
+                      </option>
                     ))}
                   </optgroup>
                 ))}
@@ -689,32 +783,29 @@ function DesignerContent() {
 
         {modelsError && (
           <p role="status" className="mx-4 mt-2 rounded-xl border border-[#e2e4ed] bg-white px-3 py-2 text-xs text-gray-700">
-            {modelsError} Se muestra un modelo de demostración local. No hay medidas físicas de impresión verificadas.
+            {modelsError} La demostración local permite edición visual únicamente; no tiene medidas físicas verificadas ni acciones comerciales o de producción.
           </p>
         )}
         {usingFallbackModels && !modelsError && (
           <p role="status" className="mx-4 mt-2 rounded-xl border border-[#e2e4ed] bg-white px-3 py-2 text-xs text-gray-700">
-            Modelo local de demostración. El lienzo no tiene escala física; faltan medidas verificadas del modelo.
+            DEMO LOCAL: edición visual sin escala física ni medidas verificadas. No habilita fabricación ni comercio.
           </p>
         )}
+        <InformationalProductModels models={informationalModels} operationalModels={enabledCatalogModels} />
 
         <div className="flex min-h-0 min-w-0 flex-1 gap-3 overflow-hidden relative p-3">
-          {render3DWorkspace()}
-          {render2DWorkspace()}
-
-          {/* Panel herramientas flotante — se abre sobre el 3D, no tapa el canvas */}
           <AnimatePresence>
             {toolsOpen && (
               <motion.div
                 key="tools-panel"
-                initial={{ x: -280, opacity: 0 }}
+                initial={{ x: -80, opacity: 0 }}
                 animate={{ x: 0, opacity: 1 }}
-                exit={{ x: -280, opacity: 0 }}
+                exit={{ x: -80, opacity: 0 }}
                 transition={{ type: "spring", damping: 28, stiffness: 280 }}
-                className="absolute left-4 top-4 bottom-4 w-[220px] z-20
+                className="relative z-20 flex w-[420px] max-w-[42vw] shrink-0 flex-col
                            bg-zinc-950/95 border border-white/10 rounded-3xl
                            shadow-[4px_0_24px_rgba(31,41,55,0.12)] backdrop-blur-xl
-                           flex flex-col overflow-hidden"
+                           overflow-hidden"
               >
                 <div className="flex items-center justify-between px-4 pt-4 pb-2 border-b border-white/8">
                   <p className="text-[10px] font-black uppercase tracking-[0.3em] text-primary">Herramientas</p>
@@ -723,7 +814,7 @@ function DesignerContent() {
                     <span className="material-symbols-outlined text-[16px]">close</span>
                   </button>
                 </div>
-                <div className="flex-1 overflow-y-auto p-4">
+                <div className="min-h-0 flex-1 overflow-y-auto p-4">
                   <DesignTools
                     manualSync={manualSync}
                     frontCanvas={frontCanvas}
@@ -733,7 +824,7 @@ function DesignerContent() {
                     productModels={productModels}
                     productModel={productModel}
                     onProjectLoad={handleProjectLoad}
-                    cartEnabled={isTshirt}
+                    cartEnabled={isTshirt && !usingFallbackModels}
                     activeCanvasOverride={activeEditorCanvas}
                     activeCanvasKey={activeEditorCanvasKey}
                     patternCanvases={patternCanvases}
@@ -748,6 +839,8 @@ function DesignerContent() {
               </motion.div>
             )}
           </AnimatePresence>
+          {render3DWorkspace()}
+          {render2DWorkspace()}
         </div>
       </div>
       )}
@@ -774,7 +867,9 @@ function DesignerContent() {
                 {productModelGroups.map((group) => (
                   <optgroup key={group.label} label={group.label}>
                     {group.models.map((model) => (
-                      <option key={model.id} value={model.id}>{model.name}</option>
+                      <option key={model.id} value={model.id}>
+                        {model.name}{model.catalog_status === "production_enabled" ? " · Habilitado para producción" : ""}
+                      </option>
                     ))}
                   </optgroup>
                 ))}
@@ -823,14 +918,15 @@ function DesignerContent() {
 
         {modelsError && (
           <p role="status" className="mx-3 mt-2 rounded-lg border border-[#e2e4ed] bg-white px-3 py-2 text-[11px] text-gray-700">
-            {modelsError} Se muestra un modelo de demostración local. No hay medidas físicas de impresión verificadas.
+            {modelsError} La demostración local permite edición visual únicamente; no tiene medidas físicas verificadas ni acciones comerciales o de producción.
           </p>
         )}
         {usingFallbackModels && !modelsError && (
           <p role="status" className="mx-3 mt-2 rounded-lg border border-[#e2e4ed] bg-white px-3 py-2 text-[11px] text-gray-700">
-            Modelo local de demostración. El lienzo no tiene escala física; faltan medidas verificadas del modelo.
+            DEMO LOCAL: edición visual sin escala física ni medidas verificadas. No habilita fabricación ni comercio.
           </p>
         )}
+        <InformationalProductModels models={informationalModels} operationalModels={enabledCatalogModels} />
 
         <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
           {render2DWorkspace(true)}
@@ -843,7 +939,7 @@ function DesignerContent() {
         </div>
 
         {/* Botón flotante agregar al carrito */}
-        {!menuOpen && isTshirt && (
+        {!menuOpen && isTshirt && !usingFallbackModels && (
           <motion.div
             initial={{ opacity:0, y:10 }} animate={{ opacity:1, y:0 }}
             className="absolute bottom-4 left-1/2 -translate-x-1/2 z-10"
@@ -872,7 +968,7 @@ function DesignerContent() {
               <motion.div key="sheet"
                 initial={{ y:"100%" }} animate={{ y:0 }} exit={{ y:"100%" }}
                 transition={{ type:"spring", damping:30, stiffness:300 }}
-                className="absolute bottom-0 left-0 right-0 z-30
+                className="absolute bottom-0 left-0 right-0 z-30 flex flex-col
                            bg-zinc-950 border-t border-white/10 rounded-t-3xl
                            shadow-[0_-8px_40px_rgba(0,0,0,0.6)]"
                 style={{ maxHeight:"60vh" }}
@@ -883,8 +979,8 @@ function DesignerContent() {
                 </div>
 
                 {/* Contenido scrolleable */}
-                <div className="overflow-y-auto px-4 pb-6"
-                     style={{ maxHeight:"calc(60vh - 48px)" }}>
+                <div className="min-h-0 flex-1 overflow-y-auto px-4 pb-6"
+                     style={{ height:"calc(60dvh - 48px)" }}>
                   <DesignTools
                     manualSync={manualSync}
                     frontCanvas={frontCanvas}
@@ -915,7 +1011,7 @@ function DesignerContent() {
       )}
 
       {/* Modal de talle — siempre montado, portal a document.body */}
-      {isTshirt && <SizeSelectorModal frontCanvas={frontCanvas} backCanvas={backCanvas} />}
+      {isTshirt && <SizeSelectorModal frontCanvas={frontCanvas} backCanvas={backCanvas} enabled={!usingFallbackModels} />}
     </div>
   );
 }

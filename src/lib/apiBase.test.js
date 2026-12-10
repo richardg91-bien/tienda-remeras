@@ -14,4 +14,10 @@ describe("apiUrl", () => {
     vi.stubEnv("VITE_BACKEND_URL", "http://127.0.0.1:8787/");
     expect(apiUrl("/api/projects?page=2")).toBe("http://127.0.0.1:8787/api/projects?page=2");
   });
+
+  it("uses same-origin API paths in the Cloudflare build even when local env points at a Worker", () => {
+    vi.stubEnv("MODE", "cloudflare");
+    vi.stubEnv("VITE_BACKEND_URL", "http://127.0.0.1:8787");
+    expect(apiUrl("/api/auth/refresh")).toBe("/api/auth/refresh");
+  });
 });

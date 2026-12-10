@@ -75,6 +75,42 @@ export function getSurfacePhysicalDimensions(surface) {
   return { widthMm, heightMm };
 }
 
+export function getPrintableSurfaceBounds(shape, width, height) {
+  const safeWidth = Number(width) || 1;
+  const safeHeight = Number(height) || 1;
+  if (shape === "circle") {
+    const diameter = Math.min(safeWidth, safeHeight) * 0.54 / 0.65;
+    return {
+      x: (safeWidth - diameter) / 2,
+      y: (safeHeight - diameter) / 2,
+      width: diameter,
+      height: diameter,
+      shape: "circle",
+    };
+  }
+  if (shape === "rectangle") {
+    return {
+      x: safeWidth * (1 - 1.47 / 1.55) / 2,
+      y: safeHeight * (1 - 0.97 / 1.05) / 2,
+      width: safeWidth * 1.47 / 1.55,
+      height: safeHeight * 0.97 / 1.05,
+      shape: "rectangle",
+    };
+  }
+  if (shape === "square") {
+    const ratio = 1.17 / 1.25;
+    const side = Math.min(safeWidth, safeHeight) * ratio;
+    return {
+      x: (safeWidth - side) / 2,
+      y: (safeHeight - side) / 2,
+      width: side,
+      height: side,
+      shape: "square",
+    };
+  }
+  return { x: 0, y: 0, width: safeWidth, height: safeHeight, shape: "special" };
+}
+
 export function centimetersToMillimeters(centimeters) {
   return Number(centimeters) * 10;
 }

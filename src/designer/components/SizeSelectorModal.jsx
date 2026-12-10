@@ -15,7 +15,7 @@ const SIZES = ["XS", "S", "M", "L", "XL", "XXL"];
  * en document.body para quedar adelante de todo (canvas 2D / 3D incluidos),
  * centrado y completamente visible.
  */
-export default function SizeSelectorModal({ frontCanvas, backCanvas }) {
+export default function SizeSelectorModal({ frontCanvas, backCanvas, enabled = true }) {
   const [show, setShow] = useState(false);
   const storedSelectedSize = useSelector((state) => state.designer.selectedSize);
   const [selectedSize, setSelectedSize] = useState(storedSelectedSize);
@@ -30,17 +30,18 @@ export default function SizeSelectorModal({ frontCanvas, backCanvas }) {
   // Si el evento trae detail.size (pestaña Carrito), lo preselecciona.
   useEffect(() => {
     const handler = (e) => {
+      if (!enabled) return;
       setSelectedSize(e.detail?.size || storedSelectedSize || null);
       setShow(true);
     };
     document.addEventListener("studio:addToCart", handler);
     return () => document.removeEventListener("studio:addToCart", handler);
-  }, [storedSelectedSize]);
+  }, [enabled, storedSelectedSize]);
 
   const handleClose = () => { setShow(false); setSelectedSize(null); };
 
   const handleAddToCart = async () => {
-    if (!selectedSize) return;
+    if (!enabled || !selectedSize) return;
     setAddingToCart(true);
     dispatch(setDesignerSelectedSize(selectedSize));
 
@@ -93,7 +94,7 @@ export default function SizeSelectorModal({ frontCanvas, backCanvas }) {
 
   return createPortal(
     <AnimatePresence>
-      {show && (
+      {show && enabled && (
         <>
           {/* Overlay */}
           <motion.div

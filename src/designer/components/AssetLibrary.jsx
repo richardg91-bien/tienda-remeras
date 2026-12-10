@@ -1,9 +1,8 @@
-import { useState, useEffect, useCallback } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useSelector } from "react-redux";
-import * as fabric from "fabric";
 import { useCanvas } from "../hooks/useCanvas.jsx";
-import { CANVAS_CONFIG } from "../constants/designConstants.js";
-import { getPrivateDesignAssetUrl, listPrivateDesignAssets } from "../utils/designerApi.js";
+import { listPrivateDesignAssets } from "../utils/designerApi.js";
+import { insertDesignAsset } from "../utils/insertDesignAsset.js";
 import { apiUrl } from "../../lib/apiBase.js";
 
 const VINTAGE_COMIC_ASSETS = Array.from({ length: 59 }, (_, index) => {
@@ -18,43 +17,68 @@ const VINTAGE_COMIC_ASSETS = Array.from({ length: 59 }, (_, index) => {
 });
 
 const CATEGORIES = [
-  { value: "",            label: "Todos",       icon: "grid_view",      color: "text-white",     desc: "Todo el banco" },
-  { value: "streetwear",  label: "Streetwear",  icon: "skateboarding",  color: "text-primary",   desc: "Urbano y acción" },
-  { value: "cyberpunk",   label: "Cyberpunk",   icon: "memory",         color: "text-secondary", desc: "Sci-fi y tech" },
-  { value: "graficos",    label: "Gráficos",    icon: "brush",          color: "text-tertiary",  desc: "Arte y diseño" },
-  { value: "logos",       label: "Logos",       icon: "verified",       color: "text-yellow-400",desc: "Logos y posters" },
-  { value: "minimalista", label: "Minimal",     icon: "minimize",       color: "text-blue-400",  desc: "Simple y limpio" },
-  { value: "texturas",    label: "Texturas",    icon: "texture",        color: "text-orange-400",desc: "Fondos y tramas" },
-  { value: "iconos",      label: "Íconos",      icon: "emoji_symbols",  color: "text-pink-400",  desc: "Símbolos" },
-  { value: "general",     label: "General",     icon: "category",       color: "text-gray-400",  desc: "Varios" },
-  { value: "vintage-comic", label: "Vintage Comic", icon: "auto_awesome", color: "text-red-400", desc: "Ilustraciones retro" },
+  { value: "", label: "Todos", icon: "grid_view", desc: "Todo el banco" },
+  { value: "streetwear", label: "Streetwear", icon: "skateboarding", desc: "Urbano y acción" },
+  { value: "cyberpunk", label: "Cyberpunk", icon: "memory", desc: "Sci-fi y tech" },
+  { value: "graficos", label: "Gráficos", icon: "brush", desc: "Arte y diseño" },
+  { value: "logos", label: "Logos", icon: "verified", desc: "Logos y posters" },
+  { value: "minimalista", label: "Minimal", icon: "minimize", desc: "Simple y limpio" },
+  { value: "texturas", label: "Texturas", icon: "texture", desc: "Fondos y tramas" },
+  { value: "iconos", label: "Íconos", icon: "emoji_symbols", desc: "Símbolos" },
+  { value: "general", label: "General", icon: "category", desc: "Varios" },
+  { value: "vintage-comic", label: "Vintage Comic", icon: "auto_awesome", desc: "Ilustraciones retro" },
 ];
 
-export default function AssetLibrary({ manualSync, activeCanvasOverride }) {
-  // Lee directamente del contexto y del store — nunca stale
+function getLicenseLabel(asset) {
+  if (asset.license_status === "own") return "Diseño propio";
+  if (asset.license_status === "commercial_authorized") return "Licencia comercial verificada";
+  if (asset.license_status === "pending" || asset.license_status === "pending_verification") return "Pendiente de verificar";
+  if (asset.license_status === "restricted") return "Restringido";
+  return "Licencia no informada";
+}
+
+function canUseAsset(asset, isPrivateAsset) {
+  return isPrivateAsset || ["own", "commercial_authorized"].includes(asset.license_status);
+}
+
+export default function AssetLibrary({
+  manualSync,
+  activeCanvasOverride,
+  initialView = "menu",
+  initialCategory = "",
+  initialScope = "shared",
+  embedded = false,
+  onBack,
+  searchValue,
+  onSearchChange,
+}) {
   const { frontCanvas, backCanvas } = useCanvas();
-  const selectedView = useSelector(s => s.designer?.selectedView || "front");
-  const canvasToUse  = activeCanvasOverride === undefined
+  const selectedView = useSelector((state) => state.designer?.selectedView || "front");
+  const canvasToUse = activeCanvasOverride === undefined
     ? selectedView === "back" ? backCanvas : frontCanvas
     : activeCanvasOverride;
 
-  const [assets, setAssets]         = useState([]);
-  const [counts, setCounts]         = useState({});
+  const [assets, setAssets] = useState([]);
+  const [counts, setCounts] = useState({});
   const [vintageComicCount, setVintageComicCount] = useState(VINTAGE_COMIC_ASSETS.length);
-  const [loading, setLoading]       = useState(true);
-  const [error, setError]           = useState("");
-  const [category, setCategory]     = useState("");
-  const [search, setSearch]         = useState("");
-  const [adding, setAdding]         = useState(null);
-  const [page, setPage]             = useState(1);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState("");
+  const [category, setCategory] = useState(initialCategory);
+  const [search, setSearch] = useState("");
+  const currentSearch = searchValue ?? search;
+  const updateSearch = onSearchChange || setSearch;
+  const [adding, setAdding] = useState(null);
+  const [page, setPage] = useState(1);
   const [totalPages, setTotalPages] = useState(1);
   const [totalItems, setTotalItems] = useState(0);
-  const [view, setView]             = useState("menu");
-  const [scope, setScope]           = useState("shared");
-  const [apiMode, setApiMode]       = useState("checking");
+  const [view, setView] = useState(initialView);
+  const [scope, setScope] = useState(initialScope);
+  const [apiMode, setApiMode] = useState("checking");
+  const [preview, setPreview] = useState(null);
+  const [previewZoom, setPreviewZoom] = useState(1);
+  const gridRef = useRef(null);
+  const gridScrollPositionRef = useRef(0);
 
-  // The Cloudflare Worker exposes private R2 assets, while the legacy API owns
-  // the shared catalog at /api/assets. Detect the configured API before loading either.
   useEffect(() => {
     let active = true;
     fetch(apiUrl("/health"))
@@ -62,43 +86,44 @@ export default function AssetLibrary({ manualSync, activeCanvasOverride }) {
       .then((health) => {
         if (active) setApiMode(health?.persistence === "d1+r2" ? "cloudflare" : "shared");
       })
-      .catch(() => { if (active) setApiMode("shared"); });
+      .catch(() => {
+        if (active) setApiMode("shared");
+      });
     return () => { active = false; };
   }, []);
 
   useEffect(() => {
     if (apiMode !== "shared") return;
     fetch(apiUrl("/api/assets/categories"))
-      .then(r => r.json())
-      .then(d => {
+      .then((response) => response.json())
+      .then((data) => {
         const map = {};
-        (d.categories || []).forEach(c => { map[c.value] = c.count; });
-        map[""] = Object.values(map).reduce((a, b) => a + b, 0);
+        (data.categories || []).forEach((item) => { map[item.value] = item.count; });
+        map[""] = Object.values(map).reduce((total, count) => total + count, 0);
         setCounts(map);
       })
       .catch(() => {});
   }, [apiMode]);
 
-  // Carga imágenes
   const fetchAssets = useCallback(async () => {
     setLoading(true);
     setError("");
     try {
       const params = new URLSearchParams({ limit: "18", page: String(page) });
       if (category) params.set("category", category);
-      if (search.trim()) params.set("search", search.trim());
-      const res  = await fetch(apiUrl(`/api/assets?${params}`));
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.message || "Error cargando imágenes.");
+      if (currentSearch.trim()) params.set("search", currentSearch.trim());
+      const response = await fetch(apiUrl(`/api/assets?${params}`));
+      const data = await response.json();
+      if (!response.ok) throw new Error(data.message || "Error cargando imágenes.");
       setAssets(data.assets || []);
       setTotalPages(data.pagination?.pages || 1);
       setTotalItems(data.pagination?.total || 0);
-    } catch (err) {
-      setError(err.message);
+    } catch (loadError) {
+      setError(loadError.message);
     } finally {
       setLoading(false);
     }
-  }, [category, search, page]);
+  }, [category, currentSearch, page]);
 
   const fetchPrivateAssets = useCallback(async () => {
     setLoading(true);
@@ -111,8 +136,8 @@ export default function AssetLibrary({ manualSync, activeCanvasOverride }) {
       setAssets(privateAssets);
       setTotalPages(1);
       setTotalItems(privateAssets.length);
-    } catch (err) {
-      setError(err.message);
+    } catch (loadError) {
+      setError(loadError.message);
     } finally {
       setLoading(false);
     }
@@ -124,7 +149,7 @@ export default function AssetLibrary({ manualSync, activeCanvasOverride }) {
     try {
       if (apiMode === "cloudflare") {
         const params = new URLSearchParams({ category: "vintage-comic", limit: "100", page: "1" });
-        if (search.trim()) params.set("search", search.trim());
+        if (currentSearch.trim()) params.set("search", currentSearch.trim());
         const response = await fetch(apiUrl(`/api/assets?${params}`));
         const data = await response.json();
         if (!response.ok) throw new Error(data.message || "Error cargando Vintage Comic desde R2.");
@@ -139,7 +164,7 @@ export default function AssetLibrary({ manualSync, activeCanvasOverride }) {
         }
       }
 
-      const query = search.trim().toLowerCase();
+      const query = currentSearch.trim().toLowerCase();
       const localAssets = query
         ? VINTAGE_COMIC_ASSETS.filter((asset) => asset.name.toLowerCase().includes(query))
         : VINTAGE_COMIC_ASSETS;
@@ -147,25 +172,26 @@ export default function AssetLibrary({ manualSync, activeCanvasOverride }) {
       setVintageComicCount(VINTAGE_COMIC_ASSETS.length);
       setTotalPages(1);
       setTotalItems(localAssets.length);
-    } catch (err) {
-      setError(err.message || "Error cargando Vintage Comic.");
+    } catch (loadError) {
+      setError(loadError.message || "Error cargando Vintage Comic.");
     } finally {
       setLoading(false);
     }
-  }, [apiMode, search]);
+  }, [apiMode, currentSearch]);
 
   const cloudflareR2 = apiMode === "cloudflare";
   const loadAssets = scope === "vintage"
     ? fetchVintageComicAssets
     : cloudflareR2 || scope === "private" ? fetchPrivateAssets : fetchAssets;
+
   useEffect(() => {
     if (apiMode !== "checking") loadAssets();
   }, [apiMode, loadAssets]);
-  useEffect(() => { setPage(1); }, [category, search]); // eslint-disable-line react-hooks/set-state-in-effect
+  useEffect(() => { setPage(1); }, [category, currentSearch]); // eslint-disable-line react-hooks/set-state-in-effect
 
-  const selectCategory = (cat) => {
-    setScope(cat === "vintage-comic" ? "vintage" : "shared");
-    setCategory(cat);
+  const selectCategory = (selectedCategory) => {
+    setScope(selectedCategory === "vintage-comic" ? "vintage" : "shared");
+    setCategory(selectedCategory);
     setView("grid");
   };
 
@@ -177,196 +203,200 @@ export default function AssetLibrary({ manualSync, activeCanvasOverride }) {
     setView("grid");
   };
 
-  // Agrega imagen al canvas 2D de Fabric.js
+  const openPreview = (asset) => {
+    gridScrollPositionRef.current = gridRef.current?.scrollTop || 0;
+    setPreviewZoom(1);
+    setPreview(asset);
+  };
+
+  const closePreview = () => {
+    setPreview(null);
+    setPreviewZoom(1);
+    const restoreScroll = () => {
+      if (gridRef.current) gridRef.current.scrollTop = gridScrollPositionRef.current;
+    };
+    if (typeof requestAnimationFrame === "function") requestAnimationFrame(restoreScroll);
+    else restoreScroll();
+  };
+
   const addToCanvas = async (asset) => {
-    const target = canvasToUse; // captura el valor actual en este render
+    const target = canvasToUse;
     const assetKey = asset.path || asset.id;
     const isPrivateAsset = scope === "private";
     if (!target || adding) return;
     setAdding(assetKey);
     try {
-      const source = isPrivateAsset ? await getPrivateDesignAssetUrl(asset.path) : asset.url;
-      const img   = await fabric.Image.fromURL(source, { crossOrigin: "anonymous" });
-      const maxW  = CANVAS_CONFIG.width  * 0.4;
-      const maxH  = CANVAS_CONFIG.height * 0.4;
-      const scale = Math.min(maxW / img.width, maxH / img.height);
-      img.scale(scale);
-      img.set({
-        left: (target.width  - img.getScaledWidth())  / 2,
-        top:  (target.height - img.getScaledHeight()) / 2,
-        originalScaleX: scale,
-        originalScaleY: scale,
-        lockScalingFlip: true,
-        ...(!asset.path && asset.id ? { assetId: asset.id } : {}),
-        ...(isPrivateAsset ? { privateAssetPath: asset.path } : {}),
-      });
-      target.add(img);
-      target.setActiveObject(img);
-      target.renderAll();
-      // Pequeño delay para que Fabric termine antes de sincronizar con el 3D
-      await new Promise(r => setTimeout(r, 80));
-      manualSync?.();
-    } catch (err) {
-      setError(err.message || "No se pudo cargar la imagen en el canvas.");
+      await insertDesignAsset({ asset, target, manualSync, privateAsset: isPrivateAsset });
+      if (preview) closePreview();
+    } catch (insertError) {
+      setError(insertError.message || "No se pudo cargar la imagen en el canvas.");
     } finally {
       setAdding(null);
     }
   };
 
-  const activeCat = CATEGORIES.find(c => c.value === category) || CATEGORIES[0];
+  const activeCat = CATEGORIES.find((item) => item.value === category) || CATEGORIES[0];
 
   return (
-    <div className="flex flex-col h-full gap-2">
-
-      {/* Vista: Menú de categorías */}
+    <div className="relative flex h-full min-h-0 flex-col gap-2 bg-white text-zinc-950">
       {view === "menu" && (
-        <div className="flex flex-col gap-2 flex-1 overflow-y-auto pr-1">
-          <p className="text-[10px] font-black uppercase tracking-[0.25em] text-primary mb-1">
+        <div className="flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto pr-1">
+          <p className="mb-1 text-[10px] font-black uppercase tracking-[0.25em] text-lime-700">
             Elegí una categoría
           </p>
-          {CATEGORIES.filter((cat) => apiMode !== "cloudflare" || cat.value === "vintage-comic").map((cat) => (
-            <button key={cat.value} onClick={() => selectCategory(cat.value)}
-              className="flex items-center gap-3 p-3 rounded-2xl border border-white/8
-                         hover:border-primary/40 hover:bg-white/5 transition-all duration-200
-                         group text-left active:scale-95">
-              <div className="w-9 h-9 rounded-xl glass-panel flex items-center justify-center flex-shrink-0">
-                <span className={`material-symbols-outlined text-[18px] ${cat.color}`}>{cat.icon}</span>
+          {CATEGORIES.filter((item) => apiMode !== "cloudflare" || item.value === "vintage-comic").map((item) => (
+            <button key={item.value} type="button" onClick={() => selectCategory(item.value)}
+              className="group flex items-center gap-3 rounded-2xl border border-zinc-200 p-3 text-left transition-all hover:border-lime-400 hover:bg-lime-50 active:scale-[0.98]">
+              <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-zinc-200 bg-zinc-50">
+                <span className="material-symbols-outlined text-[18px] text-lime-700">{item.icon}</span>
               </div>
-              <div className="flex-1 min-w-0">
-                <p className="text-xs font-black text-white">{cat.label}</p>
-                <p className="text-[10px] text-gray-600">{cat.desc}</p>
+              <div className="min-w-0 flex-1">
+                <p className="text-xs font-black">{item.label}</p>
+                <p className="text-[10px] text-zinc-500">{item.desc}</p>
               </div>
-              <div className="flex items-center gap-1.5 flex-shrink-0">
-                {(cat.value === "vintage-comic" ? vintageComicCount : counts[cat.value]) > 0 && (
-                  <span className="text-[10px] font-black text-gray-600 bg-white/5
-                                   px-2 py-0.5 rounded-full border border-white/8">
-                    {cat.value === "vintage-comic" ? vintageComicCount : counts[cat.value]}
-                  </span>
-                )}
-                <span className="material-symbols-outlined text-gray-700 text-[16px]
-                                 group-hover:text-primary transition-colors">chevron_right</span>
-              </div>
+              {(item.value === "vintage-comic" ? vintageComicCount : counts[item.value]) > 0 && (
+                <span className="rounded-full bg-lime-100 px-2 py-0.5 text-[10px] font-black text-lime-800">
+                  {item.value === "vintage-comic" ? vintageComicCount : counts[item.value]}
+                </span>
+              )}
+              <span className="material-symbols-outlined text-[16px] text-zinc-400 group-hover:text-lime-700">chevron_right</span>
             </button>
           ))}
           {localStorage.getItem("accessToken") && (
-            <button onClick={selectPrivateAssets}
-              className="flex items-center gap-3 p-3 rounded-2xl border border-white/8
-                         hover:border-primary/40 hover:bg-white/5 transition-all duration-200
-                         group text-left active:scale-95">
-              <div className="w-9 h-9 rounded-xl glass-panel flex items-center justify-center flex-shrink-0">
-                <span className="material-symbols-outlined text-[18px] text-primary">folder_shared</span>
+            <button type="button" onClick={selectPrivateAssets}
+              className="group flex items-center gap-3 rounded-2xl border border-zinc-200 p-3 text-left transition-all hover:border-lime-400 hover:bg-lime-50">
+              <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-zinc-200 bg-zinc-50">
+                <span className="material-symbols-outlined text-[18px] text-lime-700">folder_shared</span>
               </div>
-              <div className="flex-1 min-w-0">
-                <p className="text-xs font-black text-white">Mis archivos</p>
-                <p className="text-[10px] text-gray-600">Imágenes privadas de tu proyecto</p>
+              <div className="min-w-0 flex-1">
+                <p className="text-xs font-black">Mis archivos</p>
+                <p className="text-[10px] text-zinc-500">Imágenes privadas de tu proyecto</p>
               </div>
-              <span className="material-symbols-outlined text-gray-700 text-[16px] group-hover:text-primary transition-colors">
-                chevron_right
-              </span>
+              <span className="material-symbols-outlined text-[16px] text-zinc-400">chevron_right</span>
             </button>
-          )}
-          {cloudflareR2 && !localStorage.getItem("accessToken") && (
-            <p role="status" className="rounded-xl border border-white/10 p-3 text-xs text-gray-400">
-              Iniciá sesión para consultar las imágenes privadas de tu proyecto en R2.
-            </p>
           )}
         </div>
       )}
 
-      {/* Vista: Grilla de imágenes */}
       {view === "grid" && (
         <>
-          {/* Header con back + título + búsqueda */}
-          <div className="flex items-center gap-2 flex-shrink-0">
-            <button onClick={() => setView("menu")}
-              className="p-1.5 rounded-xl text-gray-500 hover:text-primary hover:bg-white/5 transition-colors flex-shrink-0">
+          {!embedded && <div className="flex shrink-0 items-center gap-2 border-b border-zinc-200 pb-2">
+            <button type="button" onClick={() => onBack ? onBack() : setView("menu")}
+              aria-label="Volver a categorías"
+              className="shrink-0 rounded-xl p-1.5 text-zinc-500 transition-colors hover:bg-lime-50 hover:text-lime-700">
               <span className="material-symbols-outlined text-[18px]">arrow_back</span>
             </button>
-            <div className="w-6 h-6 rounded-lg glass-panel flex items-center justify-center flex-shrink-0">
-              <span className={`material-symbols-outlined text-[14px] ${activeCat.color}`}>
+            <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-lime-200 bg-lime-50">
+              <span className="material-symbols-outlined text-[16px] text-lime-700">
                 {scope === "private" ? "folder_shared" : activeCat.icon}
               </span>
             </div>
-            <p className="text-xs font-black text-white truncate flex-1">{scope === "private" ? "Mis archivos" : activeCat.label}</p>
-            <span className="text-[10px] text-gray-600 flex-shrink-0">{totalItems}</span>
-          </div>
+            <div className="min-w-0 flex-1">
+              <p className="truncate text-xs font-black">{scope === "private" ? "Mis archivos" : activeCat.label}</p>
+              <p className="text-[10px] text-zinc-500">{totalItems} imágenes reales disponibles</p>
+            </div>
+          </div>}
 
-          {/* Buscador */}
-          {(!cloudflareR2 && scope === "shared") || scope === "vintage" ? <div className="relative flex-shrink-0">
-            <span className="material-symbols-outlined absolute left-2.5 top-1/2 -translate-y-1/2
-                             text-gray-600 text-[15px] pointer-events-none">search</span>
-            <input type="text" value={search} onChange={(e) => setSearch(e.target.value)}
-              placeholder="Buscar..."
-              className="w-full bg-zinc-900 border border-white/10 rounded-xl
-                         pl-8 pr-3 py-2 text-xs text-white placeholder-gray-600
-                         focus:outline-none focus:border-primary transition-colors" />
-            {search && (
-              <button onClick={() => setSearch("")}
-                className="absolute right-2.5 top-1/2 -translate-y-1/2 text-gray-600 hover:text-white">
-                <span className="material-symbols-outlined text-[14px]">close</span>
-              </button>
-            )}
-          </div> : null}
+          {!embedded && ((!cloudflareR2 && scope === "shared") || scope === "vintage") ? (
+            <div className="relative shrink-0">
+              <span className="material-symbols-outlined pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-[15px] text-zinc-400">search</span>
+              <input type="text" value={currentSearch} onChange={(event) => updateSearch(event.target.value)}
+                placeholder="Buscar..."
+                className="w-full rounded-xl border border-zinc-200 bg-white py-2 pl-8 pr-3 text-xs text-zinc-900 placeholder-zinc-400 focus:border-lime-500 focus:outline-none" />
+              {currentSearch && (
+                <button type="button" onClick={() => updateSearch("")}
+                  className="absolute right-2.5 top-1/2 -translate-y-1/2 text-zinc-400 hover:text-zinc-700">
+                  <span className="material-symbols-outlined text-[14px]">close</span>
+                </button>
+              )}
+            </div>
+          ) : null}
 
-          {/* Grilla */}
-          <div className="flex-1 overflow-y-auto">
+          <div ref={gridRef} data-testid="asset-library-grid" className="min-h-0 flex-1 overflow-y-auto overscroll-contain">
             {loading ? (
               <div className="flex items-center justify-center py-10">
-                <div className="w-6 h-6 border-2 border-primary border-t-transparent rounded-full animate-spin" />
+                <div className="h-6 w-6 animate-spin rounded-full border-2 border-lime-500 border-t-transparent" />
               </div>
             ) : error ? (
-              <div className="text-center py-8">
-                <p className="text-red-400 text-xs">{error}</p>
-                <button onClick={loadAssets} className="mt-3 text-xs text-primary hover:underline">Reintentar</button>
+              <div className="py-8 text-center">
+                <p className="text-xs text-red-600">{error}</p>
+                <button type="button" onClick={loadAssets} className="mt-3 text-xs font-bold text-lime-700 hover:underline">Reintentar</button>
               </div>
             ) : assets.length === 0 ? (
-              <div className="text-center py-10">
-                <span className="material-symbols-outlined text-[40px] text-gray-700 block mb-2">image_not_supported</span>
-                <p className="text-gray-600 text-xs">Sin imágenes en esta categoría</p>
+              <div className="py-10 text-center">
+                <span className="material-symbols-outlined mb-2 block text-[40px] text-zinc-300">image_not_supported</span>
+                <p className="text-xs text-zinc-500">Sin imágenes en esta categoría</p>
               </div>
             ) : (
-              <div className="grid grid-cols-3 gap-1.5">
+              <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
                 {assets.map((asset) => {
                   const assetKey = asset.path || asset.id;
-                  return <button key={assetKey} onClick={() => addToCanvas(asset)} disabled={!!adding}
-                    title={asset.name}
-                    className="relative group aspect-square rounded-xl overflow-hidden
-                               border border-white/8 hover:border-primary/50
-                               transition-all duration-200 hover:scale-[1.04]
-                               active:scale-95 disabled:opacity-50 disabled:cursor-wait bg-zinc-900">
-                    <img src={asset.url} alt={asset.name} loading="lazy"
-                      className={`w-full h-full ${scope === "vintage" ? "object-contain" : "object-cover"}`} />
-                    <div className="absolute inset-0 bg-black/60 opacity-0 group-hover:opacity-100
-                                    transition-opacity duration-200 flex items-center justify-center">
-                      {adding === assetKey ? (
-                        <div className="w-4 h-4 border-2 border-primary border-t-transparent rounded-full animate-spin" />
-                      ) : (
-                        <span className="material-symbols-outlined text-primary text-[20px]">add_circle</span>
-                      )}
-                    </div>
-                  </button>;
+                  return (
+                    <article key={assetKey} className="overflow-hidden rounded-xl border border-zinc-200 bg-white shadow-sm">
+                      <button type="button" onClick={() => openPreview(asset)}
+                        title={asset.name}
+                        aria-label={`Abrir ${asset.name}`}
+                        className="group relative block aspect-square w-full overflow-hidden bg-zinc-100">
+                        <img src={asset.url} alt={asset.name} loading="lazy"
+                          className={`h-full w-full ${scope === "vintage" ? "object-contain" : "object-cover"} transition-transform group-hover:scale-[1.03]`} />
+                        <div className="absolute inset-0 flex items-center justify-center bg-black/0 transition-colors group-hover:bg-black/10">
+                          <span className="material-symbols-outlined rounded-full bg-white/95 p-2 text-lime-700 opacity-0 shadow-sm transition-opacity group-hover:opacity-100">zoom_in</span>
+                        </div>
+                      </button>
+                      <div className="p-2">
+                        <p className="truncate text-[11px] font-bold" title={asset.name}>{asset.name}</p>
+                        <p className="mt-0.5 truncate text-[9px] text-zinc-500">Vintage Comic · {getLicenseLabel(asset)}</p>
+                      </div>
+                    </article>
+                  );
                 })}
               </div>
             )}
 
-            {/* Paginación */}
             {!loading && !cloudflareR2 && scope === "shared" && totalPages > 1 && (
-              <div className="flex items-center justify-center gap-2 mt-3 pb-2">
-                <button onClick={() => setPage(p => Math.max(1, p-1))} disabled={page===1}
-                  className="p-1.5 rounded-lg border border-white/10 text-gray-500
-                             hover:text-white disabled:opacity-30 transition-colors">
+              <div className="mt-3 flex items-center justify-center gap-2 pb-2">
+                <button type="button" onClick={() => setPage((current) => Math.max(1, current - 1))} disabled={page === 1}
+                  className="rounded-lg border border-zinc-200 p-1.5 text-zinc-500 disabled:opacity-30">
                   <span className="material-symbols-outlined text-[16px]">chevron_left</span>
                 </button>
-                <span className="text-[10px] text-gray-500 font-bold">{page} / {totalPages}</span>
-                <button onClick={() => setPage(p => Math.min(totalPages, p+1))} disabled={page===totalPages}
-                  className="p-1.5 rounded-lg border border-white/10 text-gray-500
-                             hover:text-white disabled:opacity-30 transition-colors">
+                <span className="text-[10px] font-bold text-zinc-500">{page} / {totalPages}</span>
+                <button type="button" onClick={() => setPage((current) => Math.min(totalPages, current + 1))} disabled={page === totalPages}
+                  className="rounded-lg border border-zinc-200 p-1.5 text-zinc-500 disabled:opacity-30">
                   <span className="material-symbols-outlined text-[16px]">chevron_right</span>
                 </button>
               </div>
             )}
           </div>
         </>
+      )}
+
+      {preview && (
+        <div role="dialog" aria-modal="true" aria-label={`Vista ampliada de ${preview.name}`} className="absolute inset-0 z-30 flex items-center justify-center bg-white/95 p-3 backdrop-blur-sm">
+          <div className="flex max-h-full w-full max-w-xl flex-col overflow-hidden rounded-2xl border border-zinc-200 bg-white shadow-2xl">
+            <div className="flex items-start justify-between gap-3 border-b border-zinc-100 p-3">
+              <div className="min-w-0">
+                <p className="text-[10px] font-black uppercase tracking-[0.2em] text-lime-700">Vintage y Retro · Vintage Comic</p>
+                <h3 className="truncate text-sm font-black">{preview.name}</h3>
+                <p className="text-[10px] text-zinc-500">Licencia: {getLicenseLabel(preview)}</p>
+              </div>
+              <button type="button" aria-label="Volver a la galería" onClick={closePreview} className="rounded-lg p-1 text-zinc-500 hover:bg-zinc-100">
+                <span className="material-symbols-outlined">close</span>
+              </button>
+            </div>
+            <div className="min-h-0 flex-1 overflow-auto bg-zinc-100 p-2">
+              <img src={preview.url} alt={preview.name} style={{ transform: `scale(${previewZoom})`, transformOrigin: "center" }} className="mx-auto max-h-[55vh] w-full object-contain transition-transform" />
+            </div>
+            <div className="flex items-center justify-center gap-2 border-t border-zinc-100 p-2">
+              <button type="button" aria-label="Reducir imagen" disabled={previewZoom <= 0.75} onClick={() => setPreviewZoom((value) => Math.max(0.75, value - 0.25))} className="rounded-lg border border-zinc-200 px-3 py-1 text-xs font-bold disabled:opacity-40">−</button>
+              <span className="min-w-12 text-center text-xs font-bold">{Math.round(previewZoom * 100)}%</span>
+              <button type="button" aria-label="Ampliar imagen" disabled={previewZoom >= 2} onClick={() => setPreviewZoom((value) => Math.min(2, value + 0.25))} className="rounded-lg border border-zinc-200 px-3 py-1 text-xs font-bold disabled:opacity-40">+</button>
+            </div>
+            <div className="grid grid-cols-2 gap-2 p-3">
+              <button type="button" onClick={closePreview} className="rounded-xl border border-zinc-200 px-4 py-3 text-sm font-bold">Volver a la galería</button>
+              <button type="button" disabled={!!adding || !canvasToUse || !canUseAsset(preview, scope === "private")} onClick={() => addToCanvas(preview)} className="rounded-xl bg-lime-400 px-4 py-3 text-sm font-black disabled:cursor-not-allowed disabled:opacity-50">{adding ? "Insertando…" : "Usar diseño"}</button>
+            </div>
+          </div>
+        </div>
       )}
     </div>
   );
